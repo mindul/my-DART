@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
+from applog import log
 from dart_core import DATA, NICK, build, companies, listing, read_json, save_json, spell
 
 MODEL = "claude-sonnet-5-6"
@@ -47,7 +48,7 @@ def ask(prompt: str, search=False, timeout=240):
                          env=env, cwd=tempfile.gettempdir(), **extra)
     PROCS.add(p)
     try:
-        out, _ = p.communicate(prompt.encode("utf-8"), timeout=timeout)
+        out, err = p.communicate(prompt.encode("utf-8"), timeout=timeout)
     except subprocess.TimeoutExpired:
         p.kill(); p.communicate()
         raise BriefError("AI가 너무 오래 걸려서 멈췄어요. 잠시 뒤 다시 눌러 주세요.")
@@ -57,8 +58,10 @@ def ask(prompt: str, search=False, timeout=240):
         d = json.loads(out)
         text = d.get("result") or ""
     except (ValueError, AttributeError):
+        log.error("claude 응답을 읽지 못함 (종료 코드 %s): %s", p.returncode, (err or out).decode("utf-8", "replace").strip()[-500:])
         raise BriefError("AI를 부르지 못했어요. 터미널에서 claude에 로그인돼 있는지 확인해 주세요.")
     if d.get("is_error"):
+        log.error("claude 오류: %s", str(text or d.get("subtype"))[:500])
         raise BriefError("AI가 답하지 못했어요. claude 로그인이나 사용량을 확인해 주세요.")
     m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
     body = m.group(1) if m else text
@@ -284,6 +287,7 @@ def _make(code, y, q):
                 if a and start <= a["date"] < end and names_in(a["text"], names) \
                         and f"{q}분기" in a["text"].replace(" ", "") and a["url"] not in {z["url"] for z in arts}:
                     arts.append(a)
+        log.info("%s %sQ%s 기사 %d개 찾음, 쓸 수 있는 글 모두 %d개", code, y, q, len(items), len(arts))
         if len(arts) >= 3:
             break
 
@@ -329,7 +333,9 @@ JSON만 답해: {{"reasons":[{{"dir":"up","text":"","article":1,"keywords":["","
                 why = problem(n, art_of(n))
                 if why: bad.append(f"- (next) {n.get('text')} → {why}")
                 else: nxt_item = n
+            passed = len(good)
             good, nxt_item = second_look(name, y, q, good, nxt_item, arts)
+            log.info("%s %sQ%s 이유 %d개 남음 (재검사에서 %d개 뺌)%s", code, y, q, len(good), passed - len(good), "".join("\n    버림 " + b for b in bad))
             if len(good) >= 2 and nxt_item:
                 break
             feedback = ("\n\n아래 이유는 이미 통과했으니 다시 쓰지 말고, 다른 이유만 써줘:\n" + "\n".join(g["text"] for g in good)) if good else ""

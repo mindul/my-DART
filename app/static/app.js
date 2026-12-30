@@ -37,6 +37,8 @@ const show = (v, m) => m === "영업이익률" ? pc(v) : money(v);
 
 const D = () => S.data[S.code];
 const at = (y, q) => D()?.quarters.find(x => x.y === y && x.q === q);
+// 최근 8개 분기에 값이 하나도 없으면 그 회사에는 없는 지표로 본다
+const none = m => !D().quarters.slice(-8).some(x => val(x, m) != null);
 const open8 = () => D()?.quarters.slice(-8).filter(x => x.rcept) ?? [];     // 상장한 지 얼마 안 된 회사는 보고서가 있는 분기만
 const cur = () => at(S.y, S.q), old = () => at(S.y - 1, S.q);
 
@@ -51,6 +53,7 @@ async function choose(code, home) {
   if (S.code !== code) return;
   if (!home) history.replaceState(null, "", "#" + code);     // 초기화면 주소는 깨끗하게 둔다
   clampQuarter(); render();
+  $('.co[aria-current="true"]')?.scrollIntoView({block: "nearest", inline: "nearest"});
 }
 function clampQuarter() {
   const av = open8();
@@ -75,6 +78,8 @@ function render() {
   $("#year").innerHTML = years.map(y => `<option ${y === S.y ? "selected" : ""}>${y}</option>`).join("");
   $("#prevYear").textContent = S.y - 1;
   $("#quarters").innerHTML = [1, 2, 3, 4].map(q => `<button data-q="${q}" aria-pressed="${q === S.q}" ${open8().some(x => x.y === S.y && x.q === q) ? "" : "disabled"}>Q${q}</button>`).join("");
+  S.metrics = S.metrics.filter(m => !none(m));      // 이 회사에 없는 지표를 고른 채로 오면 잠겨서 끌 수도 없다
+  if (!S.metrics.length) S.metrics = ["영업이익"];
   kpis(c, p); trend(); table(c, p); fall(c, p); brief();
 }
 
@@ -103,6 +108,7 @@ const ICON = {edit: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 1
 function side(force) {
   $("#count").textContent = S.list.length;
   if (S.edit && !force && $(".edit")) return;      // 이름을 적는 중에는 다시 그리지 않는다
+  $("#companies").classList.toggle("many", S.list.length > 9);
   $("#companies").innerHTML = S.list.map((c, i) => c.code === S.edit
     ? `<form class="edit" data-edit="${esc(c.code)}"><input name="name" maxlength="20" value="${esc(c.name)}" aria-label="화면에 보일 이름" autocomplete="off">
       <div><button type="button" data-move="-1" aria-label="위로" ${i ? "" : "disabled"}>↑</button><button type="button" data-move="1" aria-label="아래로" ${i < S.list.length - 1 ? "" : "disabled"}>↓</button>
@@ -224,7 +230,6 @@ function trend() {
   const d = D(), Q = d.quarters, c = cur(), p = old(), pn = priceNow();
   $("#legend").innerHTML = S.metrics.map((m, i) => `<span><i style="background:${LINE[i]}"></i>${m} <b>${show(val(c, m), m)}</b></span>`).join("")
     + (S.price && pn ? `<span><i style="background:${PRICE}"></i>주가 <b>${pn[1].toLocaleString("ko")}원</b> ${md(pn[0])}</span>` : "");
-  const none = m => Q.every(x => val(x, m) == null);
   $("#metrics").innerHTML = METRICS.map(m => { const i = S.metrics.indexOf(m);
     return `<button data-m="${m}" aria-pressed="${i >= 0}" ${none(m) ? `disabled title="이 회사는 따로 공시하지 않아요"` : ""}><i style="${i >= 0 ? "background:" + LINE[i] : ""}"></i>${m}</button>`; }).join("")
     + `<button data-m="주가" aria-pressed="${S.price}"><i style="${S.price ? "background:" + PRICE : ""}"></i>주가</button>`;
@@ -399,9 +404,25 @@ function calc() {
     ${f.parts.map(step).join("")}
     <div class="step"><h3><span>모두 더하면</span>${w(f.sum)}</h3><div class="f">${f.parts.map(x => `${x.name} ${w(x.won)}`).join("<br>")}<br>실제로 달라진 영업이익 = ${eok(f.O1)} − ${eok(f.O0)} = ${w(f.O1 - f.O0)}</div>
     <p>계산은 원 단위로 해서, 억으로 줄여 적으면 끝자리가 1 정도 다를 수 있어요.</p></div>`;
+  S.opener = "#openCalc"; $("#drawer").setAttribute("aria-label", "계산 과정");
   $("#drawer").hidden = $("#shade").hidden = false; $("#closeCalc").focus();
 }
-const closeCalc = () => { if ($("#drawer").hidden) return; $("#drawer").hidden = $("#shade").hidden = true; $("#openCalc").focus(); };
+const closeCalc = () => { if ($("#drawer").hidden) return; $("#drawer").hidden = $("#shade").hidden = true; $(S.opener ?? "#openCalc").focus(); };
+
+// ---------- 휴대폰에서 보기 ----------
+const ON_PC = ["127.0.0.1", "localhost"].includes(location.hostname);
+$("#phone").hidden = !ON_PC;
+if (!ON_PC) $("#off").textContent = "컴퓨터와 연결이 끊겼어요. 컴퓨터가 켜져 있는지, 같은 와이파이인지 확인하고 ‘나만의 DART’를 켜 주세요.";
+async function phoneHelp() {
+  let r; try { r = await (await fetch("/api/phone")).json(); } catch { r = {error: "앱과 연결이 끊겼어요."}; }
+  const n = r.qr?.length, qr = r.qr && `<svg class="qr" viewBox="-4 -4 ${n + 8} ${n + 8}" shape-rendering="crispEdges" role="img" aria-label="휴대폰 연결용 QR"><path fill="#fff" d="M-4-4h${n + 8}v${n + 8}h-${n + 8}z"/><path fill="#000" d="${r.qr.map((row, y) => [...row].map((b, x) => b === "1" ? `M${x} ${y}h1v1h-1z` : "").join("")).join("")}"/></svg>`;
+  $("#drawer").innerHTML = `<header><h2>휴대폰에서 보기</h2><button class="btn" id="closeCalc">닫기</button></header>` + (r.error ? `<div class="step"><p>${esc(r.error)}</p></div>` : `
+    <div class="step"><h3>QR로 연결</h3><p>휴대폰을 이 컴퓨터와 같은 와이파이에 연결하고, 카메라로 비춰 나오는 링크를 누르세요.</p>${qr}</div>
+    <div class="step"><h3>직접 치기</h3><p>휴대폰 인터넷 창에 아래 주소를 치고 숫자를 넣으세요.</p><div class="f"><b>${esc(r.url)}</b></div><div class="f code">${esc(r.code)}</div></div>
+    <div class="step"><p>한 번 연결한 휴대폰은 기억해요. 공유기가 주소를 바꿔서 안 열리면 QR을 다시 비춰 주세요. 이 컴퓨터가 잠자거나 앱이 꺼지면 휴대폰에서도 볼 수 없어요. QR과 숫자는 다른 사람에게 보여주지 마세요.</p></div>`);
+  S.opener = "#phone"; $("#drawer").setAttribute("aria-label", "휴대폰에서 보기");
+  $("#drawer").hidden = $("#shade").hidden = false; $("#closeCalc").focus();
+}
 
 // ---------- 실적 브리핑 ----------
 function headline(c, p) {
@@ -487,6 +508,7 @@ document.addEventListener("click", e => {
     kpis(cur(), old()); trend();
   }
   else if ("find" in b.dataset) { S.brief = {state: "working"}; S.t0 = Date.now(); paintBrief(); askBrief(true); }
+  else if (b.id === "phone") phoneHelp();
   else if (b.id === "openCalc") calc();
   else if (b.id === "closeCalc") closeCalc();
 });
