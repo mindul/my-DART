@@ -37,6 +37,12 @@ b,.b{font-weight:700}
 .qs button[aria-pressed=true]{background:#fbe3df;border-color:var(--up);color:var(--up);font-weight:700}
 .qs button:disabled{color:#c9c9c6;border-color:#e6e6e3;cursor:not-allowed}
 
+.quote{margin-left:auto;display:flex;align-items:center;gap:9px}
+.quote b{font-size:17px;letter-spacing:-.2px}
+.quote .chg{font-weight:600;font-size:14px}
+.quote .btn{margin-left:7px}
+@media (max-width:1400px){.top{height:auto;min-height:56px;flex-wrap:wrap;padding:11px 18px;row-gap:9px}}
+
 .grid{flex:1;display:grid;gap:12px;padding:12px 18px 14px;grid-template-columns:minmax(0,863fr) minmax(0,799fr);grid-template-rows:98px minmax(349px,349fr) minmax(392px,392fr)}
 .card,.kpi{background:#fff;border:1px solid var(--line);min-width:0}
 .kpis{grid-column:1/-1;display:grid;gap:12px;grid-template-columns:1.1fr 1fr 1fr 1fr}
@@ -131,6 +137,41 @@ tr.key td:first-child{box-shadow:inset 3px 0 #000}
 #tip i{display:inline-block;width:10px;height:3px;margin-right:6px;vertical-align:middle}
 #off{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;padding:12px 18px;z-index:30;font-size:14px}
 
+.row{position:relative}
+.row .tools{position:absolute;right:4px;top:10px;display:flex;opacity:0}
+.row:hover .tools,.row:focus-within .tools{opacity:1}
+.tools button{width:24px;height:24px;border:0;background:none;color:#a8a8a8;padding:5px}
+.tools button:hover{color:#fff;background:#3a3a3a}
+.tools svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6}
+.row:hover .co b,.row:focus-within .co b{padding-right:46px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.co b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.drag{opacity:.35}
+.row.before::before,.row.after::after{content:"";position:absolute;left:0;right:0;height:2px;background:#ff4b38;z-index:1;top:-1px}
+.row.after::after{top:auto;bottom:-1px}
+.side input{width:100%;height:36px;background:#1b1b1b;border:1px solid #5a5a5a;color:#fff;padding:0 10px;font:inherit;font-size:14px;border-radius:0}
+.side input::placeholder{color:#8f8f8f}
+.edit{padding:10px 0;border-bottom:1px solid #2b2b2b}
+.edit div{display:flex;gap:4px;margin-top:6px}
+.edit button,#notice button{height:28px;border:1px solid #4a4a4a;background:none;color:#ddd;padding:0 8px;font-size:12.5px}
+.edit button:hover:enabled,#notice button:hover{border-color:#fff;color:#fff}
+.edit button:disabled{opacity:.35;cursor:default}
+.edit .ok{margin-left:auto;background:#fff;color:#111;border-color:#fff}
+.edit .ok:hover:enabled{color:#111}
+.plus{width:100%;height:44px;background:none;border:0;color:#b4b4b4;text-align:left;padding:0 0 0 13px}
+.plus:hover{color:#fff;background:#161616}
+#adder .box{padding-top:10px}
+#hits{border:1px solid #3a3a3a;border-top:0}
+#hits button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:8px;min-height:38px;border:0;border-bottom:1px solid #2b2b2b;background:none;color:#fff;text-align:left;padding:5px 10px;line-height:1.35}
+#hits button:last-child{border-bottom:0}
+#hits button:hover:enabled,#hits button.on{background:#2c2c2c}
+#hits button:disabled{color:#777;cursor:default}
+#hits small,#hits p{color:#949494;font-size:12px;flex:none}
+#hits p{padding:9px 10px}
+#notice{font-size:12.5px;line-height:1.55;color:#ddd;word-break:break-word}
+#notice div{padding:10px 0 0;display:flex;align-items:center;justify-content:space-between;gap:8px}
+#notice .bad{color:#ff8b7d}
+#blank{padding:60px 24px;font-size:16px;color:#555}
+@media (hover:none){.row .tools{opacity:1}.co b{padding-right:46px}}
 @media (max-width:1240px){
   .grid{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
   .trend{height:380px}.fall{min-height:420px}.pl{min-height:392px}.brief{min-height:300px}
@@ -144,11 +185,15 @@ tr.key td:first-child{box-shadow:inset 3px 0 #000}
   .co[aria-current=true]{box-shadow:inset 0 3px #fff}
   .co b{line-height:20px}.co span{line-height:18px}
   .foot{display:none}
+  .row{flex:none}.row .tools{top:4px;right:2px}.edit{width:230px;border:0}
+  .row .co{padding-right:14px}.row .co b{padding-right:50px!important}
+  .plus{padding-left:0}
   .main{margin:0}
   .top{height:auto;flex-wrap:wrap;padding:12px 14px;gap:8px 14px}
   .top h1,.yr,#status+.yr,.qs{margin:0}
   #status{width:100%}
   .qs{width:100%}.qs button{flex:1;height:40px}
+  .quote{width:100%;margin:0}.quote .btn{margin-left:auto}
   .grid{padding:12px;gap:10px}
   .kpis{grid-template-columns:minmax(0,1fr);gap:10px}
   .head{height:auto;min-height:46px;flex-wrap:wrap;padding:10px 0;gap:4px 10px;white-space:normal}

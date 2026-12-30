@@ -3,7 +3,7 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const METRICS = ["매출","매출원가","매출총이익","판관비","영업이익","세전이익","순이익","영업이익률","재고","영업현금"];
 const LINE = ["#111", "#1a8f7a", "#7a4fb8"], PRICE = "#a8651a", UP = "#d63a26", DOWN = "#1f5fbf";
-const S = {list: [], code: null, data: {}, y: null, q: null, metrics: ["영업이익"], price: true, brief: null, briefKey: "", t0: 0};
+const S = {edit: null, adding: false, hits: [], pick: 0, list: [], code: null, data: {}, y: null, q: null, metrics: ["영업이익"], price: true, brief: null, briefKey: "", t0: 0};
 
 // ---------- 숫자 적는 법 ----------
 function money(won) {
@@ -37,16 +37,16 @@ const show = (v, m) => m === "영업이익률" ? pc(v) : money(v);
 
 const D = () => S.data[S.code];
 const at = (y, q) => D()?.quarters.find(x => x.y === y && x.q === q);
-const open8 = () => D()?.quarters.slice(-8) ?? [];
+const open8 = () => D()?.quarters.slice(-8).filter(x => x.rcept) ?? [];     // 상장한 지 얼마 안 된 회사는 보고서가 있는 분기만
 const cur = () => at(S.y, S.q), old = () => at(S.y - 1, S.q);
 
 // ---------- 불러오기 ----------
 async function load(code) {
   const r = await fetch("/api/company?code=" + code);
-  S.data[code] = await r.json();
+  if (r.ok) S.data[code] = await r.json();
 }
 async function choose(code) {
-  S.code = code;
+  S.code = code; paintQuote(); loadQuote();
   if (!S.data[code]) await load(code);
   if (S.code !== code) return;
   history.replaceState(null, "", "#" + code);
@@ -64,11 +64,11 @@ function setYear(y) {
 
 // ---------- 그리기 ----------
 function render() {
-  $("#count").textContent = S.list.length;
-  $("#companies").innerHTML = S.list.map(c => `<button class="co" data-code="${esc(c.code)}" aria-current="${c.code === S.code}"><b>${esc(c.name)}</b><span>${esc(c.code)}</span></button>`).join("");
+  side();
+  $("#blank").hidden = S.list.length > 0;
   const d = D(), c = cur(), p = old();
   $("#page").style.visibility = c ? "" : "hidden";
-  if (!c) { $("#status").textContent = d?.error || "DART에서 실적을 받아오고 있어요"; return; }
+  if (!c) { $("#status").textContent = !S.list.length ? "" : d?.error || "DART에서 실적을 받아오고 있어요"; return; }
   const no = c.rcept || "", t = new Date(d.checked * 1000);
   $("#status").innerHTML = `${+no.slice(4, 6)}월 ${+no.slice(6, 8)}일 공시 · ${esc(c.kind)} · ${String(t.getHours()).padStart(2, 0)}:${String(t.getMinutes()).padStart(2, 0)} 확인` + (d.error ? ` · <span class="up">${esc(d.error)}</span>` : "");
   const years = [...new Set(open8().map(x => x.y))];
@@ -78,8 +78,122 @@ function render() {
   kpis(c, p); trend(); table(c, p); fall(c, p); brief();
 }
 
+// ---------- 맨 위 오른쪽: 현재가와 네이버증권 ----------
+const Q = {};
+function paintQuote() {
+  const code = S.code, x = Q[code];
+  if (!code) { $("#quote").innerHTML = ""; return; }
+  const t = x && (x.diff > 0 ? "+" : "") + x.diff.toLocaleString("ko") + `(${Math.abs(x.rate).toFixed(2)}%)`;
+  $("#quote").innerHTML = (x ? `<span class="muted">${x.open ? "현재가" : "종가 " + md(x.day)}</span><b>${x.price.toLocaleString("ko")}원</b><span class="chg ${cls(x.diff)}">${t}</span>` : "")
+    + `<a class="btn" target="_blank" rel="noopener" href="https://m.stock.naver.com/domestic/stock/${encodeURIComponent(code)}/">네이버증권</a>`;
+}
+let quoteT;
+async function loadQuote() {
+  clearTimeout(quoteT);
+  const code = S.code; if (!code) return;
+  if (!document.hidden) try { const r = await fetch("/api/quote?code=" + code); if (r.ok) Q[code] = await r.json(); else delete Q[code]; } catch { delete Q[code]; }     // 못 받으면 옛 가격 대신 비워 둔다
+  if (code !== S.code) return;
+  paintQuote();
+  clearTimeout(quoteT); quoteT = setTimeout(loadQuote, Q[code]?.open ? 30000 : 300000);     // 장중 30초, 장이 끝나면 5분
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadQuote(); });
+
+// ---------- 왼쪽 띠: 관심 기업 추가, 수정, 삭제 ----------
+const ICON = {edit: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5l.7-3L11 2.7l2.3 2.3-7.8 7.8z"/></svg>`, del: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>`};
+function side(force) {
+  $("#count").textContent = S.list.length;
+  if (S.edit && !force && $(".edit")) return;      // 이름을 적는 중에는 다시 그리지 않는다
+  $("#companies").innerHTML = S.list.map((c, i) => c.code === S.edit
+    ? `<form class="edit" data-edit="${esc(c.code)}"><input name="name" maxlength="20" value="${esc(c.name)}" aria-label="화면에 보일 이름" autocomplete="off">
+      <div><button type="button" data-move="-1" aria-label="위로" ${i ? "" : "disabled"}>↑</button><button type="button" data-move="1" aria-label="아래로" ${i < S.list.length - 1 ? "" : "disabled"}>↓</button>
+      <button type="button" class="no" data-cancel>취소</button><button class="ok">저장</button></div></form>`
+    : `<div class="row" draggable="true" data-row="${esc(c.code)}"><button class="co" data-code="${esc(c.code)}" aria-current="${c.code === S.code}" title="${esc(c.name)}"><b>${esc(c.name)}</b><span>${esc(c.code)}</span></button>
+      <span class="tools"><button data-rename="${esc(c.code)}" aria-label="${esc(c.name)} 이름·순서 바꾸기" title="이름·순서 바꾸기">${ICON.edit}</button><button data-remove="${esc(c.code)}" aria-label="${esc(c.name)} 삭제" title="삭제">${ICON.del}</button></span></div>`).join("");
+  if (!$("#adder").firstChild) adder();
+}
+function adder() {
+  $("#adder").innerHTML = S.adding ? `<div class="box"><input id="find" placeholder="회사 이름 또는 종목코드" role="combobox" aria-expanded="true" aria-controls="hits" aria-label="추가할 회사 찾기" autocomplete="off" spellcheck="false"><div id="hits" role="listbox"></div></div>`
+    : `<button class="plus" id="plus">+ 기업 추가</button>`;
+  if (S.adding) { S.hits = []; $("#hits").innerHTML = "<p>예: 카카오, 현대차, 000660</p>"; $("#find").focus(); }
+}
+function closeAdder(focus) { S.adding = false; adder(); if (focus) $("#plus").focus(); }
+let findT, findN = 0;
+function find(text) {
+  clearTimeout(findT);
+  const n = ++findN;
+  findT = setTimeout(async () => {
+    if (!text.trim()) { S.hits = []; $("#hits").innerHTML = "<p>예: 카카오, 현대차, 000660</p>"; return; }
+    let r; try { r = await (await fetch("/api/search?q=" + encodeURIComponent(text))).json(); } catch { r = {error: "앱과 연결이 끊겼어요."}; }
+    if (n !== findN || !S.adding) return;
+    S.hits = r.error ? [] : r; S.pick = Math.max(0, S.hits.findIndex(x => !x.have));
+    r.error || !r.length ? $("#hits").innerHTML = `<p>${esc(r.error || "맞는 상장회사가 없어요.")}</p>` : hits();
+  }, 150);
+}
+const hits = () => { $("#hits").innerHTML = S.hits.map((x, i) => `<button role="option" tabindex="-1" data-add="${esc(x.code)}" aria-selected="${i === S.pick}" class="${i === S.pick ? "on" : ""}" ${x.have ? "disabled" : ""}><span>${esc(x.name)}</span><small>${x.have ? "추가됨" : esc(x.code)}</small></button>`).join(""); };
+let noteT;
+function notice(html, ms) { clearTimeout(noteT); $("#notice").innerHTML = html; if (ms) noteT = setTimeout(() => { $("#notice").innerHTML = ""; }, ms); }
+async function send(body) {
+  let r; try { r = await (await fetch("/api/companies", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json(); } catch { r = {error: "앱과 연결이 끊겼어요."}; }
+  if (r.error) { notice(`<div class="bad">${esc(r.error)}</div>`, 9000); return null; }
+  S.list = r.list; return r;
+}
+async function addCompany(code) {
+  const name = S.hits.find(x => x.code === code)?.name;
+  closeAdder(); notice(`<div>${esc(name)} 실적을 받아오고 있어요…</div>`);
+  $("#plus").disabled = true;
+  const r = await send({action: "add", code});
+  $("#plus").disabled = false;
+  if (!r) return;
+  notice(r.note ? `<div>${esc(r.note)}</div>` : "", r.note ? 12000 : 0);
+  delete S.data[code]; await choose(code);
+}
+async function removeCompany(code) {
+  const i = S.list.findIndex(x => x.code === code), gone = S.list[i];
+  if (!gone || !await send({action: "remove", code})) return;
+  notice(`<div><span>${esc(gone.name)} 삭제함</span><button data-undo>되돌리기</button></div>`, 8000);
+  S.undo = {action: "add", code, name: gone.name, index: i, view: S.code === code};
+  await afterList(i);
+}
+// 목록이 바뀐 뒤: 보던 회사가 없어졌으면 그 자리의 이웃 회사를 연다
+async function afterList(i = 0) {
+  if (S.list.some(c => c.code === S.code)) return side(true);
+  S.code = null;
+  if (S.list.length) await choose(S.list[Math.min(i, S.list.length - 1)].code);
+  else { history.replaceState(null, "", "#"); paintQuote(); render(); $("#year").innerHTML = $("#quarters").innerHTML = $("#prevYear").textContent = ""; }
+}
+async function move(code, to) {
+  if (await send({action: "move", code, index: to})) { side(true); return true; }
+}
+let dragging = null;
+const clearDrop = () => document.querySelectorAll(".row.before,.row.after").forEach(e => e.classList.remove("before", "after"));
+$("#companies").addEventListener("dragstart", e => { const r = e.target.closest?.(".row"); if (!r) return; dragging = r.dataset.row; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", dragging); r.classList.add("drag"); });
+$("#companies").addEventListener("dragover", e => {
+  const r = e.target.closest(".row"); if (!dragging || !r) return;
+  e.preventDefault(); clearDrop(); const b = r.getBoundingClientRect(); r.classList.add(e.clientY < b.top + b.height / 2 ? "before" : "after");
+});
+$("#companies").addEventListener("drop", e => {
+  const r = e.target.closest(".row"); if (!dragging || !r) return; e.preventDefault();
+  const from = S.list.findIndex(c => c.code === dragging); let to = S.list.findIndex(c => c.code === r.dataset.row) + (r.classList.contains("after") ? 1 : 0);
+  if (to > from) to--;
+  if (to !== from) move(dragging, to);
+});
+$("#companies").addEventListener("dragend", () => { dragging = null; clearDrop(); document.querySelector(".row.drag")?.classList.remove("drag"); });
+$("#companies").addEventListener("submit", async e => {
+  e.preventDefault(); const f = e.target;
+  if (await send({action: "rename", code: f.dataset.edit, name: f.elements.name.value})) { S.edit = null; notice(""); side(true); if (cur()) kpis(cur(), old()); }
+});
+$("#adder").addEventListener("input", e => find(e.target.value));
+$("#adder").addEventListener("keydown", e => {
+  if (e.key === "Escape") return closeAdder(true);
+  if (e.isComposing) return;
+  const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+  if (step) { e.preventDefault(); let i = S.pick; do i += step; while (S.hits[i]?.have); if (S.hits[i]) { S.pick = i; hits(); } }
+  else if (e.key === "Enter" && S.hits[S.pick] && !S.hits[S.pick].have) { e.preventDefault(); addCompany(S.hits[S.pick].code); }
+});
+document.addEventListener("pointerdown", e => { if (S.adding && !e.target.closest("#adder")) closeAdder(); });
+
 function kpis(c, p) {
-  const name = S.list.find(x => x.code === S.code).name;
+  const name = S.list.find(x => x.code === S.code)?.name ?? "";
   const one = (m, s) => {
     const g = change(c.v[m], p?.v[m]);
     return `<button class="kpi" data-kpi="${m}" aria-pressed="${S.metrics[0] === m}"><span><span class="l">${m}</span><span class="n">${money(c.v[m])}</span><span class="s">${s}</span></span>
@@ -93,7 +207,7 @@ function kpis(c, p) {
 // 보기 좋은 눈금 간격
 function nice(x, set = [1, 2, 2.5, 5, 10]) { const k = 10 ** Math.floor(Math.log10(x)); return set.find(s => s * k >= x * .999) * k; }
 function ticks(lo, hi) {
-  lo = Math.min(0, lo); hi = Math.max(0, hi); if (hi === lo) hi = 1;
+  lo = Math.min(0, isFinite(lo) ? lo : 0); hi = Math.max(0, isFinite(hi) ? hi : 0); if (hi === lo) hi = 1e8;
   let step = nice((hi - lo) / 5), n = 0;
   while (Math.ceil(hi / step - 1e-9) - Math.floor(lo / step + 1e-9) > 5 && n++ < 5) step = nice(step * 1.01);
   return {step, a: Math.floor(lo / step + .06), b: Math.ceil(hi / step - 1e-9)};
@@ -296,7 +410,10 @@ function headline(c, p) {
   const num = x => `<b class="${cls(x.dir)}">${x.text.replace(/^[+-]/, "")}</b>`;
   const verb = (x, end) => x.turn ? `<b class="${cls(x.dir)}">${x.turn}</b>${end}` : flat(x) ? "거의 그대로" + (end === "고" ? "고" : end === "지만" ? "지만" : "예요")
     : x.times ? `${num(x)}로 늘었${end}` : `${num(x)} ${x.dir > 0 ? "늘" : "줄"}었${end}`;
-  if ([r, o, n].some(x => x.text === "비교 불가")) return "작년 같은 분기 숫자에 빈칸이 있어 비교하지 못했어요.";
+  if ([r, o, n].some(x => x.text === "비교 불가")) {     // 빈칸이 있으면 비교할 수 있는 것만 말한다
+    const ok = [["매출은", r], ["영업이익은", o], ["순이익은", n]].filter(x => x[1].text !== "비교 불가");
+    return ok.length ? "작년 같은 분기보다 " + ok.map(([m, x]) => `${m} ${verb(x, "어요")}`).join(". ") + "." : "작년 같은 분기 숫자에 빈칸이 있어 비교하지 못했어요.";
+  }
   const same = r.dir === o.dir, big = same && o.r != null && Math.abs(o.r) > Math.abs(r.r) && !flat(o);
   const s1 = `작년 같은 분기보다 매출은 ${verb(r, same || flat(r) ? "고" : "지만")}, 영업이익${big ? "은 그보다 더 크게 " : same && !flat(o) && !o.turn ? "도 " : "은 "}${verb(o, "어요")}.`;
   const also = n.dir === o.dir && !flat(n) && !n.turn;
@@ -350,7 +467,15 @@ const hideTip = () => { $("#tip").hidden = true; };
 document.addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   const {code, q, kpi, m} = b.dataset;
-  if (code) choose(code);
+  const d = b.dataset;
+  if (b.id === "plus") { S.adding = true; adder(); }
+  else if (d.add) addCompany(d.add);
+  else if (d.remove) removeCompany(d.remove);
+  else if (d.rename) { S.edit = d.rename; side(true); const f = $(".edit input"); f.focus(); f.select(); }
+  else if ("cancel" in d) { S.edit = null; side(true); }
+  else if (d.move) { const c = b.form.dataset.edit, typed = b.form.elements.name.value; move(c, S.list.findIndex(x => x.code === c) + +d.move).then(ok => { if (ok) { $(".edit input").value = typed; $(`.edit [data-move="${d.move}"]`)?.focus(); } }); }
+  else if ("undo" in d) { const {view, ...u} = S.undo; notice(""); send(u).then(r => r && (view || !S.code ? choose(u.code) : side(true))); }
+  else if (code) choose(code);
   else if (q) { S.q = +q; render(); }
   else if (kpi) { S.metrics = [kpi]; kpis(cur(), old()); trend(); }
   else if (m === "주가") { S.price = !S.price; trend(); }
@@ -368,7 +493,7 @@ document.addEventListener("click", e => {
 $("#year").addEventListener("change", e => setYear(+e.target.value));
 $("#shade").addEventListener("click", closeCalc);
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") closeCalc();
+  if (e.key === "Escape") { closeCalc(); if (S.edit) { S.edit = null; side(true); } }
   if (e.key === "Tab" && !$("#drawer").hidden) { e.preventDefault(); $("#closeCalc").focus(); }
 });
 $("#table").addEventListener("pointermove", e => { const t = e.target.closest("[data-tip]"); t ? tip(t.dataset.tip, e.clientX, e.clientY) : hideTip(); });
@@ -385,7 +510,10 @@ function connect() {
   es.onerror = () => { bad ??= setTimeout(() => { $("#off").hidden = false; }, 4000); if (es.readyState === 2) setTimeout(connect, 3000); };
   es.onmessage = async e => {
     const m = JSON.parse(e.data);
-    if (m.t === "data") {
+    if (m.t === "companies") {      // 다른 탭에서 목록을 바꿨을 때
+      const l = await (await fetch("/api/companies")).json();
+      if (JSON.stringify(l) !== JSON.stringify(S.list)) { S.list = l; if (S.edit && !l.some(c => c.code === S.edit)) S.edit = null; await afterList(); if (cur()) kpis(cur(), old()); }
+    } else if (m.t === "data") {
       const was = JSON.stringify(S.data[m.code]?.quarters), newest = S.data[m.code]?.quarters.at(-1), onLatest = newest && newest.y === S.y && newest.q === S.q;
       await load(m.code);
       if (m.code !== S.code) return;
@@ -399,5 +527,5 @@ function connect() {
   connect();
   S.list = await (await fetch("/api/companies")).json();
   const h = location.hash.slice(1);
-  if (S.list.length) await choose(S.list.some(c => c.code === h) ? h : S.list[0].code);
+  if (!S.list.length) render(); else await choose(S.list.some(c => c.code === h) ? h : S.list[0].code);
 })();

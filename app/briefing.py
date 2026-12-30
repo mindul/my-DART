@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 
-from dart_core import DATA, build, companies, qend, read_json, save_json
+from dart_core import DATA, NICK, build, companies, listing, read_json, save_json
 
 MODEL = "claude-sonnet-5-6"
 FOLDER = DATA / "브리핑"
@@ -245,14 +245,16 @@ def make(code: str, y: int, q: int) -> dict:
 
 
 def _make(code, y, q):
-    name = next(c["name"] for c in companies() if c["code"] == code)
+    # 화면에 보이는 이름은 바꿀 수 있으므로, 뉴스는 DART에 등록된 이름으로 찾는다
+    shown = next((c["name"] for c in companies() if c["code"] == code), "")
+    name = listing().get(code, {}).get("name") or shown
     qs = {(x["y"], x["q"]): x for x in build(code)["quarters"]}
     cur, old = qs[y, q], qs[y - 1, q]
     # 실적이 나온 날부터, 다음 분기 실적이 나오기 전까지의 글만 쓴다
     start = cur["announce"] or f"{cur['rcept'][:4]}-{cur['rcept'][4:6]}-{cur['rcept'][6:8]}"
     nxt = qs.get((y + (q == 4), q % 4 + 1), {}).get("announce")
     end = nxt or (date.fromisoformat(start) + timedelta(days=100)).isoformat()
-    names = ALIAS.get(name, [name])
+    names = ALIAS.get(name, [name] + [k for k, v in NICK.items() if v == name] + ([shown] if len(shown) > 1 else []))
     facts = "\n".join(f"- {m}: {cur['v'][m] / 1e8:,.0f}억 원, 작년 같은 분기 {old['v'][m] / 1e8:,.0f}억 원 ({pct(cur['v'][m], old['v'][m])})"
                       for m in ("매출", "매출원가", "판관비", "영업비용", "영업이익", "세전이익", "순이익")
                       if cur["v"][m] is not None and old["v"][m] is not None)

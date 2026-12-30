@@ -1,6 +1,6 @@
 """DART 숫자를 받아와 분기(석 달치) 실적으로 바꾸고 data 폴더에 저장한다."""
 from __future__ import annotations
-import csv, io, json, re, threading, time, urllib.parse, urllib.request, zipfile
+import csv, html, io, json, re, threading, time, urllib.parse, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +12,7 @@ N_QUARTERS = 12
 REPORTS = {1: "11013", 2: "11012", 3: "11014", 4: "11011"}
 QEND = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
 LOCK = threading.RLock()
+LISTING_LOCK = threading.Lock()
 
 # 지표 이름 -> (재무제표 종류, 표준계정코드들, 회사가 쓰는 이름들)
 ACCOUNTS = {
@@ -96,8 +97,13 @@ def save_json(path: Path, obj):
     write_atomic(path, json.dumps(obj, ensure_ascii=False, indent=1))
 
 
+# ---------- 관심 기업 ----------
+
 def companies() -> list[dict]:
-    raw = (DATA / "관심기업.csv").read_bytes()
+    try:
+        raw = (DATA / "관심기업.csv").read_bytes()
+    except FileNotFoundError:
+        return []
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:      # 엑셀이 저장한 한글 CSV
@@ -105,27 +111,114 @@ def companies() -> list[dict]:
     out = []
     for r in csv.DictReader(io.StringIO(text)):
         code = (r.get("종목코드") or "").strip().zfill(6)
-        if re.fullmatch(r"[0-9A-Z]{6}", code) and r.get("회사"):
+        if re.fullmatch(r"[0-9A-Z]{6}", code) and (r.get("회사") or "").strip() and code not in {c["code"] for c in out}:
             out.append({"name": r["회사"].strip(), "code": code})
     return out
 
 
-def corp_codes() -> dict:
-    """종목코드 -> DART 고유번호. 한 번 받아 저장해 둔다."""
-    path = RAW / "고유번호.json"
-    with LOCK:
+def save_companies(rows: list[dict]):
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(["회사", "종목코드"])
+    w.writerows([r["name"], r["code"]] for r in rows)
+    try:
+        write_atomic(DATA / "관심기업.csv", buf.getvalue(), "utf-8-sig")
+    except PermissionError:
+        raise DartError("관심기업.csv가 엑셀에서 열려 있어 저장하지 못했어요. 엑셀을 닫고 다시 해 주세요.")
+
+
+def listing() -> dict:
+    """종목코드 -> {이름, DART 고유번호}. 받아서 저장해 두고 일주일마다 새로 받는다."""
+    path = RAW / "상장회사.json"
+    with LISTING_LOCK:
         have = read_json(path, {})
-        need = {c["code"] for c in companies()}
-        if need <= have.keys():
+        if have and time.time() - path.stat().st_mtime < 7 * 86400:
             return have
-        z = zipfile.ZipFile(io.BytesIO(dart("corpCode.xml")))
-        xml = z.read(z.namelist()[0]).decode("utf-8")
+        try:
+            z = zipfile.ZipFile(io.BytesIO(dart("corpCode.xml")))
+            xml = z.read(z.namelist()[0]).decode("utf-8")
+        except (DartError, zipfile.BadZipFile):
+            if have:
+                return have
+            raise DartError("DART에서 회사 목록을 받지 못했어요. 인터넷과 인증키를 확인해 주세요.") from None
         for block in re.findall(r"<list>(.*?)</list>", xml, re.S):
-            stock = re.search(r"<stock_code>\s*(\w+)\s*</stock_code>", block)
-            if stock and stock.group(1) in need:
-                have[stock.group(1)] = re.search(r"<corp_code>\s*(\d+)", block).group(1)
+            tag = lambda t: html.unescape(re.search(rf"<{t}>\s*(.*?)\s*</{t}>", block, re.S).group(1))
+            if tag("stock_code"):
+                have[tag("stock_code")] = {"name": tag("corp_name"), "corp": tag("corp_code")}
         save_json(path, have)
         return have
+
+
+# 흔히 부르는 이름 -> DART에 적힌 이름
+NICK = {"네이버": "NAVER", "현대차": "현대자동차", "하이닉스": "SK하이닉스", "포스코": "POSCO", "엘지": "LG", "에스케이": "SK",
+        "케이티": "KT", "기아차": "기아", "국민은행": "KB금융", "삼전": "삼성전자"}
+
+
+def search(text: str, limit=8) -> list[dict]:
+    flat = lambda s: re.sub(r"\s", "", s).lower()
+    q = flat(text)
+    if not q:
+        return []
+    qs = [q] + [flat(v) for k, v in NICK.items() if q == k]
+    hits = []
+    for code, c in listing().items():
+        n = flat(c["name"])
+        rank = min((0 if n == x or code.lower() == x else 1 if n.startswith(x) or code.lower().startswith(x) else 2 if x in n else 9) for x in qs)
+        if rank < 9:
+            hits.append((rank, len(n), n, code, c["name"]))
+    return [{"code": h[3], "name": h[4]} for h in sorted(hits)[:limit]]
+
+
+def add_company(code: str, name="", index=None) -> str | None:
+    """확인을 거쳐 목록에 더한다. 알려 둘 점이 있으면 그 문장을 돌려준다."""
+    info = listing().get(code)
+    if not info:
+        raise DartError("DART에서 이 종목코드를 찾지 못했어요.")
+    if code in {c["code"] for c in companies()}:
+        raise DartError("이미 관심 기업에 있어요.")
+    d = build(code)
+    if not d:       # 처음 보는 회사만 확인하고 받아온다. 지웠다가 되돌리면 바로 나온다
+        about = dart_json("company.json", corp_code=info["corp"])
+        if about.get("corp_cls") not in ("Y", "K", "N"):
+            raise DartError(f"{info['name']}은(는) 지금 상장된 회사가 아니에요.")
+        if about.get("acc_mt") != "12":
+            raise DartError(f"{info['name']}은(는) {int(about.get('acc_mt') or 0)}월 결산이라 분기를 맞출 수 없어요. 12월 결산 회사만 볼 수 있어요.")
+        fetch_company(code)
+        try:
+            fetch_prices(code)
+        except DartError:
+            pass        # 주가는 화면을 열 때 다시 받는다
+        d = build(code)
+        if not d:
+            raise DartError(f"{info['name']}은(는) 연결 재무제표가 없어서 보여줄 수 없어요.")
+    with LOCK:
+        rows = [c for c in companies() if c["code"] != code]
+        rows.insert(len(rows) if index is None else max(0, min(index, len(rows))), {"name": name or info["name"], "code": code})
+        save_companies(rows)
+    last = d["quarters"][-1]
+    if last["v"]["매출"] is None or not last["ok"]:
+        return "은행·보험·증권사처럼 손익계산서 모양이 달라 일부 칸이 비어 있어요."
+    return None
+
+
+def change_company(action: str, code: str, name="", index=0):
+    with LOCK:
+        rows = companies()
+        at = next((i for i, c in enumerate(rows) if c["code"] == code), None)
+        if at is None:
+            raise DartError("관심 기업에 없는 회사예요.")
+        if action == "remove":
+            rows.pop(at)        # 받아 둔 실적과 브리핑은 남겨 둔다
+        elif action == "rename":
+            name = re.sub(r"\s+", " ", name).strip()
+            if not 1 <= len(name) <= 20:
+                raise DartError("이름은 1~20자로 적어 주세요.")
+            rows[at]["name"] = name
+        elif action == "move":
+            rows.insert(max(0, min(index, len(rows) - 1)), rows.pop(at))
+        else:
+            raise DartError("알 수 없는 요청이에요.")
+        save_companies(rows)
 
 
 # ---------- 받아오기 ----------
@@ -152,7 +245,7 @@ def qend(y, q) -> date:
 
 def fetch_company(code: str) -> bool:
     """새 보고서가 있으면 받아온다. 무언가 바뀌었으면 True."""
-    corp = corp_codes().get(code)
+    corp = listing().get(code, {}).get("corp")
     if not corp:
         raise DartError("DART에서 이 종목코드를 찾지 못했어요.")
     since = f"{date.today().year - 4}0101"
@@ -242,6 +335,26 @@ def fetch_prices(code: str) -> bool:
     old = read_json(path, {})
     save_json(path, {"rows": new, "checked": time.time()})
     return old.get("rows") != new
+
+
+QUOTES: dict[str, tuple[float, dict]] = {}
+
+
+def quote(code: str) -> dict:
+    """네이버 증권의 현재가(장중) 또는 종가. 화면이 여러 개여도 10초에 한 번만 묻는다."""
+    at, have = QUOTES.get(code, (0, None))
+    if have and time.time() - at < 10:
+        return have
+    try:
+        d = json.loads(http_get(f"https://m.stock.naver.com/api/stock/{code}/basic", timeout=8, tries=2))
+        num = lambda k: float(str(d[k]).replace(",", ""))
+        out = {"price": int(num("closePrice")), "diff": int(num("compareToPreviousClosePrice")),
+               "rate": num("fluctuationsRatio"), "open": d.get("marketStatus") == "OPEN",
+               "day": str(d.get("localTradedAt") or "")[:10]}
+    except (KeyError, ValueError, TypeError):
+        raise DartError("네이버 증권에서 주가를 받지 못했어요.") from None
+    QUOTES[code] = (time.time(), out)
+    return out
 
 
 # ---------- 분기 숫자 계산 ----------

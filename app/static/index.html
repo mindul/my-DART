@@ -13,6 +13,8 @@
   <div class="logo">MY <b>DART</b></div>
   <div class="side-head"><span>관심 기업</span><span id="count"></span></div>
   <div id="companies"></div>
+  <div id="adder"></div>
+  <div id="notice" role="status"></div>
   <p class="foot">자료: DART 정기보고서 (금융감독원 전자공시), 주가는 네이버 증권<br>숫자는 프로그램이 계산합니다<br>이유는 AI가 뉴스에서 찾아 출처를 답니다<br>투자 권유가 아닙니다</p>
 </nav>
 <div class="main">
@@ -23,7 +25,9 @@
       <span class="sel"><select id="year" aria-label="연도"></select><svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.2l5 5 5-5" fill="none" stroke="#111" stroke-width="1.7"/></svg></span></label>
     <span class="yr"><span class="muted">전기</span><b id="prevYear"></b></span>
     <div id="quarters" class="qs" role="group" aria-label="분기"></div>
+    <div id="quote" class="quote"></div>
   </header>
+  <p id="blank" hidden>왼쪽의 ‘+ 기업 추가’를 눌러 보고 싶은 회사를 넣어 주세요.</p>
   <main id="page" class="grid">
     <section class="kpis" id="kpis"></section>
     <section class="card trend"><div class="head"><h2>지표별 분기 트렌드</h2><div id="legend" class="legend"></div></div>

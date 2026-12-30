@@ -7,7 +7,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import briefing
-from dart_core import DartError, RAW, build, companies, export_csv, fetch_company, fetch_prices, read_json
+from dart_core import (DartError, RAW, add_company, build, change_company, companies, export_csv, fetch_company,
+                       fetch_prices, quote, read_json, search)
 
 PORT = 8800
 URL = f"http://127.0.0.1:{PORT}"
@@ -119,6 +120,19 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/companies":
                 threading.Thread(target=refresh_all, daemon=True).start()
                 return self.send(companies())
+            if u.path == "/api/search":
+                mine = {c["code"] for c in companies()}
+                try:
+                    return self.send([{**x, "have": x["code"] in mine} for x in search(qs.get("q", "")[:40])])
+                except DartError as e:
+                    return self.send({"error": str(e)}, status=502)
+            if u.path == "/api/quote":
+                code = qs.get("code", "")
+                if code not in {c["code"] for c in companies()}: return self.send({}, status=404)
+                try:
+                    return self.send(quote(code))
+                except DartError as e:
+                    return self.send({"error": str(e)}, status=502)
             if u.path == "/api/company":
                 code = qs.get("code", "")
                 if code not in {c["code"] for c in companies()}: return self.send({}, status=404)
@@ -135,9 +149,35 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlsplit(self.path)
-        if not self.local() or u.path != "/api/brief":
+        if not self.local():
             return self.send({}, status=403)
-        self.brief({k: v[0] for k, v in parse_qs(u.query).items()}, True)
+        if u.path == "/api/brief":
+            return self.brief({k: v[0] for k, v in parse_qs(u.query).items()}, True)
+        if u.path == "/api/companies":
+            return self.edit_list()
+        self.send({}, status=404)
+
+    def edit_list(self):
+        """관심 기업 추가(add), 삭제(remove), 이름 바꾸기(rename), 순서 바꾸기(move)."""
+        try:
+            m = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 10_000)))
+            action, code, name = str(m["action"]), str(m["code"]), str(m.get("name") or "")
+            index = None if m.get("index") is None else int(m["index"])
+        except (ValueError, KeyError, TypeError):
+            return self.send({"error": "요청을 읽지 못했어요."}, status=400)
+        note = None
+        try:
+            if action == "add":
+                note = add_company(code, name[:20], index)
+            else:
+                change_company(action, code, name, index or 0)
+        except DartError as e:
+            return self.send({"error": str(e)}, status=409)
+        except (OSError, ValueError, KeyError):
+            return self.send({"error": "저장하지 못했어요. 잠시 뒤 다시 해 주세요."}, status=500)
+        threading.Thread(target=export_csv, daemon=True).start()
+        self.send({"list": companies(), "note": note})
+        tell(t="companies")
 
     def brief(self, qs, start):
         try:
