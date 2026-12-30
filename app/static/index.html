@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>나만의 DART</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' fill='%230a0a0a'/><path d='M6 22l7-8 5 4 8-10' fill='none' stroke='%23ff4b38' stroke-width='3'/></svg>">
+<link rel="preload" href="/static/PretendardVariable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<nav class="side" aria-label="관심 기업">
+  <div class="logo">MY <b>DART</b></div>
+  <div class="side-head"><span>관심 기업</span><span id="count"></span></div>
+  <div id="companies"></div>
+  <p class="foot">자료: DART 정기보고서 (금융감독원 전자공시), 주가는 네이버 증권<br>숫자는 프로그램이 계산합니다<br>이유는 AI가 뉴스에서 찾아 출처를 답니다<br>투자 권유가 아닙니다</p>
+</nav>
+<div class="main">
+  <header class="top">
+    <h1>분기 실적: 연결기준</h1>
+    <span id="status" class="muted" role="status"></span>
+    <label class="yr"><span class="muted">당기</span>
+      <span class="sel"><select id="year" aria-label="연도"></select><svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.2l5 5 5-5" fill="none" stroke="#111" stroke-width="1.7"/></svg></span></label>
+    <span class="yr"><span class="muted">전기</span><b id="prevYear"></b></span>
+    <div id="quarters" class="qs" role="group" aria-label="분기"></div>
+  </header>
+  <main id="page" class="grid">
+    <section class="kpis" id="kpis"></section>
+    <section class="card trend"><div class="head"><h2>지표별 분기 트렌드</h2><div id="legend" class="legend"></div></div>
+      <div class="trend-body"><div id="chart" class="chart"></div><div id="metrics" class="metrics" role="group" aria-label="그래프에 겹칠 지표"></div></div></section>
+    <section class="card brief"><div class="head"><h2>실적 브리핑</h2><span class="sub">숫자는 DART, 이유는 뉴스</span></div><div id="brief"></div></section>
+    <section class="card pl"><div class="head"><h2>손익계산서</h2><span class="sub">석 달치 · 4분기는 1년치에서 9월까지 누적을 뺀 값 · 항목에 마우스를 올리면 뜻이 보여요</span></div><div id="table"></div></section>
+    <section class="card fall"><div class="head"><h2>더 팔았나, 비용을 아꼈나</h2><span class="sub" id="fallSub"></span><button id="openCalc" class="btn">계산 과정</button></div><div id="fall"></div></section>
+  </main>
+</div>
+<div id="shade" hidden></div>
+<aside id="drawer" role="dialog" aria-modal="true" aria-label="계산 과정" hidden></aside>
+<div id="tip" role="tooltip" hidden></div>
+<div id="off" hidden>앱이 꺼졌어요. ‘나만의 DART’를 다시 더블클릭해 주세요.</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

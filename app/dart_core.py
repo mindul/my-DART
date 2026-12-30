@@ -1,0 +1,393 @@
+"""DART 숫자를 받아와 분기(석 달치) 실적으로 바꾸고 data 폴더에 저장한다."""
+from __future__ import annotations
+import csv, io, json, re, threading, time, urllib.parse, urllib.request, zipfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+RAW = DATA / "원본"
+N_QUARTERS = 12
+REPORTS = {1: "11013", 2: "11012", 3: "11014", 4: "11011"}
+QEND = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+LOCK = threading.RLock()
+
+# 지표 이름 -> (재무제표 종류, 표준계정코드들, 회사가 쓰는 이름들)
+ACCOUNTS = {
+    "매출": (("IS", "CIS"), ("ifrs-full_Revenue",), ("매출액", "수익(매출액)", "영업수익", "매출")),
+    "매출원가": (("IS", "CIS"), ("ifrs-full_CostOfSales",), ("매출원가",)),
+    "판관비": (("IS", "CIS"), ("dart_TotalSellingGeneralAdministrativeExpenses",), ("판매비와관리비",)),
+    "영업비용": (("IS", "CIS"), ("ifrs-full_OperatingExpense",), ("영업비용",)),
+    "영업이익": (("IS", "CIS"), ("dart_OperatingIncomeLoss",), ("영업이익", "영업이익(손실)", "영업손실")),
+    "세전이익": (("IS", "CIS"), ("ifrs-full_ProfitLossBeforeTax",),
+             ("법인세비용차감전순이익", "법인세비용차감전순이익(손실)", "법인세차감전순이익")),
+    "순이익": (("IS", "CIS"), ("ifrs-full_ProfitLoss",),
+            ("당기순이익", "당기순이익(손실)", "분기순이익", "분기순이익(손실)", "반기순이익", "반기순이익(손실)")),
+    "재고": (("BS",), ("ifrs-full_Inventories", "ifrs-full_InventoriesTotal"), ("재고자산", "유동재고자산")),
+    "영업현금": (("CF",), ("ifrs-full_CashFlowsFromUsedInOperatingActivities",),
+             ("영업활동현금흐름", "영업활동으로인한현금흐름", "영업활동으로인한순현금흐름")),
+}
+FLOW = ("매출", "매출원가", "판관비", "영업비용", "영업이익", "세전이익", "순이익")
+COLUMNS = ("매출", "매출원가", "매출총이익", "판관비", "영업비용", "영업이익", "세전이익", "순이익", "재고", "영업현금")
+
+
+class DartError(Exception):
+    pass
+
+
+def api_key() -> str:
+    """`.env`가 'DART_API_KEY=값' 이어도, 값만 한 줄 적혀 있어도 읽는다."""
+    try:
+        lines = (ROOT / ".env").read_text("utf-8-sig").splitlines()
+    except OSError:
+        raise DartError(".env 파일이 없어요. DART 인증키를 넣어 주세요.")
+    bare = ""
+    for ln in (x.strip() for x in lines):
+        m = re.match(r"(?:export\s+)?DART_API_KEY\s*=\s*(.+)", ln)
+        if m:
+            return m.group(1).strip().strip("\"'")
+        if re.fullmatch(r"[0-9a-fA-F]{40}", ln):
+            bare = ln
+    if not bare:
+        raise DartError(".env 파일에서 DART_API_KEY를 찾지 못했어요.")
+    return bare
+
+
+def http_get(url: str, timeout=30, tries=3) -> bytes:
+    for i in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            return urllib.request.urlopen(req, timeout=timeout).read()
+        except Exception as e:
+            if i == tries - 1:
+                # 주소에는 인증키가 들어 있으므로 오류에는 종류만 남긴다
+                raise DartError(f"인터넷 연결에 문제가 있어요 ({type(e).__name__})") from None
+            time.sleep(1 + i)
+
+
+def dart(endpoint: str, **params) -> bytes:
+    params["crtfc_key"] = api_key()
+    return http_get(f"https://opendart.fss.or.kr/api/{endpoint}?" + urllib.parse.urlencode(params))
+
+
+def dart_json(endpoint: str, **params) -> dict:
+    d = json.loads(dart(endpoint, **params))
+    if d.get("status") not in ("000", "013"):   # 013 = 자료 없음
+        raise DartError(f"DART가 거절했어요: {d.get('message', '')}")
+    return d
+
+
+def write_atomic(path: Path, text: str, encoding="utf-8"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(text.encode(encoding))
+    tmp.replace(path)
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path: Path, obj):
+    write_atomic(path, json.dumps(obj, ensure_ascii=False, indent=1))
+
+
+def companies() -> list[dict]:
+    raw = (DATA / "관심기업.csv").read_bytes()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:      # 엑셀이 저장한 한글 CSV
+        text = raw.decode("cp949")
+    out = []
+    for r in csv.DictReader(io.StringIO(text)):
+        code = (r.get("종목코드") or "").strip().zfill(6)
+        if re.fullmatch(r"[0-9A-Z]{6}", code) and r.get("회사"):
+            out.append({"name": r["회사"].strip(), "code": code})
+    return out
+
+
+def corp_codes() -> dict:
+    """종목코드 -> DART 고유번호. 한 번 받아 저장해 둔다."""
+    path = RAW / "고유번호.json"
+    with LOCK:
+        have = read_json(path, {})
+        need = {c["code"] for c in companies()}
+        if need <= have.keys():
+            return have
+        z = zipfile.ZipFile(io.BytesIO(dart("corpCode.xml")))
+        xml = z.read(z.namelist()[0]).decode("utf-8")
+        for block in re.findall(r"<list>(.*?)</list>", xml, re.S):
+            stock = re.search(r"<stock_code>\s*(\w+)\s*</stock_code>", block)
+            if stock and stock.group(1) in need:
+                have[stock.group(1)] = re.search(r"<corp_code>\s*(\d+)", block).group(1)
+        save_json(path, have)
+        return have
+
+
+# ---------- 받아오기 ----------
+
+def disclosures(corp: str, kind: str, since: str) -> list[dict]:
+    out, page = [], 1
+    while True:
+        d = dart_json("list.json", corp_code=corp, bgn_de=since, end_de=date.today().strftime("%Y%m%d"),
+                      pblntf_ty=kind, page_no=page, page_count=100)
+        out += d.get("list", [])
+        if page >= int(d.get("total_page") or 1):
+            return out
+        page += 1
+
+
+def quarter_list(last: tuple[int, int], n=N_QUARTERS) -> list[tuple[int, int]]:
+    i = last[0] * 4 + last[1] - 1
+    return [((k // 4), k % 4 + 1) for k in range(i - n + 1, i + 1)]
+
+
+def qend(y, q) -> date:
+    return date(y, *QEND[q])
+
+
+def fetch_company(code: str) -> bool:
+    """새 보고서가 있으면 받아온다. 무언가 바뀌었으면 True."""
+    corp = corp_codes().get(code)
+    if not corp:
+        raise DartError("DART에서 이 종목코드를 찾지 못했어요.")
+    since = f"{date.today().year - 4}0101"
+    with ThreadPoolExecutor(2) as ex:
+        fa, fi = ex.submit(disclosures, corp, "A", since), ex.submit(disclosures, corp, "I", since)
+        regular, exch = fa.result(), fi.result()
+
+    latest: dict[str, dict] = {}        # "2026-3" -> 가장 최근에 접수된 보고서
+    for x in regular:
+        m = re.search(r"(분기|반기|사업)보고서 \((\d{4})\.(\d\d)\)", x["report_nm"])
+        if not m or int(m.group(3)) % 3:
+            continue
+        k = f"{m.group(2)}-{int(m.group(3)) // 3}"
+        if k not in latest or x["rcept_no"] > latest[k]["no"]:
+            latest[k] = {"no": x["rcept_no"], "kind": m.group(1) + "보고서"}
+
+    meta_path = RAW / f"{code}_공시.json"
+    old = read_json(meta_path, {"reports": {}})
+    changed = False
+
+    def one(k):
+        y, q = map(int, k.split("-"))
+        prev = old["reports"].get(k, {})
+        path = RAW / f"{code}_{y}Q{q}.json"
+        new = latest[k]
+        if path.exists() and prev.get("no") == new["no"] and prev.get("done"):
+            return k, prev, False
+        # 정정본이 목록에만 먼저 올라오는 일이 있어, 자료가 따라올 때까지 한 시간마다 다시 묻는다
+        if path.exists() and prev.get("no") == new["no"] and time.time() - prev.get("tried", 0) < 3600:
+            return k, prev, False
+        d = dart_json("fnlttSinglAcntAll.json", corp_code=corp, bsns_year=y, reprt_code=REPORTS[q], fs_div="CFS")
+        rows = [{f: x.get(f, "") for f in ("sj_div", "account_id", "account_nm", "thstrm_amount",
+                 "thstrm_add_amount", "frmtrm_amount", "frmtrm_q_amount", "frmtrm_add_amount")}
+                for x in d.get("list", []) if x["sj_div"] in ("IS", "CIS", "BS", "CF")]
+        got = d["list"][0]["rcept_no"] if rows else ""
+        old_age = time.time() - prev.get("first", time.time())
+        rec = {**new, "got": got, "tried": time.time(), "first": prev.get("first", time.time()) if prev.get("no") == new["no"] else time.time(),
+               "done": bool(rows) and (got >= new["no"] or old_age > 3 * 86400)}
+        if not rows:
+            return k, rec, False
+        before = read_json(path)
+        if before != rows:
+            save_json(path, rows)
+        return k, rec, before != rows
+
+    window = [f"{y}-{q}" for y, q in quarter_list(max(tuple(map(int, k.split("-"))) for k in latest))] if latest else []
+    # 가장 이른 분기의 4분기 계산에는 같은 해 3분기 보고서도 필요하다
+    extra = {f"{w[:4]}-3" for w in window if w.endswith("-4")}
+    with ThreadPoolExecutor(4) as ex:
+        reports = dict(old["reports"])
+        for k, rec, ch in ex.map(one, [k for k in latest if k in set(window) | extra]):
+            reports[k] = rec
+            changed |= ch
+
+    meta = {"reports": reports, "announce": announce_dates(exch, latest), "checked": time.time()}
+    changed |= meta["announce"] != old.get("announce")
+    with LOCK:
+        save_json(meta_path, meta)
+    return changed
+
+
+def announce_dates(exch: list[dict], latest: dict) -> dict:
+    """분기 -> '연결재무제표 기준 잠정실적' 공시가 처음 나온 날."""
+    out = {}
+    hits = [(x["rcept_dt"], x["report_nm"].strip().startswith("[기재정정]")) for x in exch
+            if "연결재무제표기준영업(잠정)실적" in x["report_nm"].replace(" ", "")]
+    for k in latest:
+        y, q = map(int, k.split("-"))
+        start = qend(y, q)
+        nxt = qend(y + (q == 4), q % 4 + 1)
+        inside = [(d, fix) for d, fix in hits if start.strftime("%Y%m%d") < d <= nxt.strftime("%Y%m%d")]
+        first = sorted(d for d, fix in inside if not fix) or sorted(d for d, _ in inside)
+        if first:
+            out[k] = f"{first[0][:4]}-{first[0][4:6]}-{first[0][6:]}"
+    return out
+
+
+def fetch_prices(code: str) -> bool:
+    start = (date.today() - timedelta(days=365 * 3 + 100)).strftime("%Y%m%d")
+    url = ("https://fchart.stock.naver.com/siseJson.naver?requestType=1&timeframe=week"
+           f"&symbol={code}&startTime={start}&endTime={date.today():%Y%m%d}")
+    rows = re.findall(r'\["(\d{8})",\s*[\d.]+,\s*[\d.]+,\s*[\d.]+,\s*([\d.]+)', http_get(url).decode("utf-8", "replace"))
+    if not rows:
+        raise DartError("네이버 증권에서 주가를 받지 못했어요.")
+    new = [[f"{d[:4]}-{d[4:6]}-{d[6:]}", int(float(p))] for d, p in rows if float(p) > 0]
+    path = RAW / f"{code}_주가.json"
+    old = read_json(path, {})
+    save_json(path, {"rows": new, "checked": time.time()})
+    return old.get("rows") != new
+
+
+# ---------- 분기 숫자 계산 ----------
+
+def _num(v):
+    v = (v or "").replace(",", "").strip()
+    return int(v) if re.fullmatch(r"-?\d+", v) else None
+
+
+def _row(rows, metric):
+    divs, ids, names = ACCOUNTS[metric]
+    for div in divs:
+        for test in (lambda x: x["account_id"] in ids, lambda x: re.sub(r"\s", "", x["account_nm"]) in names):
+            for x in rows or []:
+                if x["sj_div"] == div and test(x) and _num(x["thstrm_amount"]) is not None:
+                    return x
+    return None
+
+
+def _pick(rows, metric, *fields):
+    r = _row(rows, metric)
+    if r:
+        for f in fields:
+            v = _num(r[f])
+            if v is not None:
+                return v
+    return None
+
+
+def build(code: str) -> dict | None:
+    """저장된 원본으로 12개 분기 표를 만든다. 모르는 값은 None으로 둔다."""
+    meta = read_json(RAW / f"{code}_공시.json")
+    if not meta:
+        return None
+    raw = {}
+    for k in meta["reports"]:
+        y, q = map(int, k.split("-"))
+        rows = read_json(RAW / f"{code}_{y}Q{q}.json")
+        if rows:
+            raw[y, q] = rows
+    if not raw:
+        return None
+
+    def newest(y, q, metric, now_fields, prev_fields):
+        """1년 뒤 보고서에 다시 적힌 값(고친 숫자)이 있으면 그것을, 없으면 그때 보고서 값을."""
+        v = _pick(raw.get((y + 1, q)), metric, *prev_fields)
+        return v if v is not None else _pick(raw.get((y, q)), metric, *now_fields)
+
+    def flow(y, q, metric):
+        if q < 4:
+            now, prev = (("thstrm_amount",), ("frmtrm_q_amount",))
+            if q == 1:
+                now, prev = now + ("thstrm_add_amount",), prev + ("frmtrm_add_amount",)
+            return newest(y, q, metric, now, prev)
+        year = newest(y, 4, metric, ("thstrm_amount",), ("frmtrm_amount",))
+        nine = newest(y, 3, metric, ("thstrm_add_amount",), ("frmtrm_add_amount",))
+        return None if year is None or nine is None else year - nine
+
+    def cash_ytd(y, q):     # 현금흐름표는 언제나 1월부터의 누적으로 공시된다
+        return _pick(raw.get((y, q)), "영업현금", "thstrm_amount", "thstrm_add_amount")
+
+    quarters = []
+    for y, q in quarter_list(max(raw)):
+        v = {m: flow(y, q, m) for m in FLOW}
+        notes = {}
+        rev, op = v["매출"], v["영업이익"]
+        for m in ("매출원가", "판관비", "영업비용"):      # 비용을 음수로 적은 보고서의 부호만 맞춘다
+            if v[m] is not None and v[m] < 0 and rev and op is not None:
+                parts = [v["매출원가"], v["판관비"]] if m != "영업비용" else [v[m]]
+                if None not in parts and abs(rev + sum(parts) - op) <= tol(rev):
+                    v[m] = -v[m]
+        v["매출총이익"] = rev - v["매출원가"] if rev is not None and v["매출원가"] is not None else None
+        split = v["매출원가"] is not None and v["판관비"] is not None
+        if split:
+            v["영업비용"] = v["매출원가"] + v["판관비"]
+        cost = v["영업비용"]
+        if not split:
+            for m in ("매출원가", "매출총이익", "판관비"):
+                if v[m] is None:
+                    notes[m] = "이 회사는 매출원가와 판관비를 나누지 않고 영업비용 하나로 공시해요." if cost is not None \
+                        else "보고서에서 이 항목을 찾지 못했어요."
+        ok = None not in (rev, cost, op) and abs(rev - cost - op) <= tol(rev)
+        if None not in (rev, cost, op) and not ok:
+            notes["검산"] = "매출에서 비용을 빼도 공시된 영업이익과 맞지 않아, 비용 칸을 비워 뒀어요."
+            for m in ("매출원가", "매출총이익", "판관비", "영업비용"):
+                v[m] = None
+        v["재고"] = _pick(raw.get((y, q)), "재고", "thstrm_amount")
+        c, p = cash_ytd(y, q), (0 if q == 1 else cash_ytd(y, q - 1))
+        v["영업현금"] = c - p if c is not None and p is not None else None
+        for m in COLUMNS:
+            if v.get(m) is None and m not in notes and not (m == "영업비용"):
+                notes[m] = "보고서에서 이 항목을 찾지 못했어요."
+        rep = meta["reports"].get(f"{y}-{q}", {})
+        quarters.append({"y": y, "q": q, "end": qend(y, q).isoformat(), "v": {m: v.get(m) for m in COLUMNS},
+                         "split": split and ok, "ok": ok, "notes": notes, "rcept": rep.get("got") or rep.get("no"),
+                         "kind": rep.get("kind"), "announce": meta["announce"].get(f"{y}-{q}")})
+    price = read_json(RAW / f"{code}_주가.json", {})
+    return {"code": code, "quarters": quarters, "prices": price.get("rows", []), "checked": meta["checked"]}
+
+
+def tol(rev):   # 반올림 차이만 허용한다 (최소 300만 원)
+    return max(3_000_000, abs(rev) * 1e-6)
+
+
+# ---------- CSV 저장 ----------
+
+def export_csv():
+    """표 파일은 엑셀에서 한글이 깨지지 않게 저장한다. 금액 단위는 원."""
+    def dump(name, header, rows):
+        buf = io.StringIO()
+        w = csv.writer(buf, lineterminator="\r\n")
+        w.writerow(header)
+        w.writerows(rows)
+        try:
+            write_atomic(DATA / name, buf.getvalue(), "utf-8-sig")
+        except PermissionError:     # 엑셀로 열어 둔 파일은 다음 기회에 저장
+            pass
+
+    with LOCK:
+        perf, gaps, prices = [], [], []
+        for c in companies():
+            d = build(c["code"])
+            if not d:
+                continue
+            for x in d["quarters"]:
+                label = f"{x['y']}Q{x['q']}"
+                perf.append([c["name"], c["code"], label] + ["" if x["v"][m] is None else x["v"][m] for m in COLUMNS]
+                            + [x["announce"] or "", x["rcept"] or ""])
+                gaps += [[c["name"], label, m, why] for m, why in x["notes"].items()]
+                if not x["announce"]:
+                    gaps.append([c["name"], label, "실적발표일", "연결 기준 잠정실적 공시를 찾지 못했어요."])
+            prices += [[c["name"], c["code"], day, p] for day, p in d["prices"]]
+        dump("분기실적.csv", ["회사", "종목코드", "분기", *COLUMNS, "실적발표일", "보고서접수번호"], perf)
+        dump("빈칸.csv", ["회사", "분기", "항목", "이유"], gaps)
+        dump("주가_주간.csv", ["회사", "종목코드", "날짜", "종가"], prices)
+
+
+if __name__ == "__main__":
+    def job(c):
+        fetch_company(c["code"]); fetch_prices(c["code"])
+    with ThreadPoolExecutor(3) as ex:
+        list(ex.map(job, companies()))
+    export_csv()
+    for c in companies():
+        print("\n" + c["name"], "(단위: 억 원)")
+        print("분기   " + "".join(f"{m:>9}" for m in COLUMNS), " 발표일")
+        for x in build(c["code"])["quarters"]:
+            print(f"{x['y']}Q{x['q']}" + "".join(f"{'-' if x['v'][m] is None else format(round(x['v'][m] / 1e8), ','):>11}" for m in COLUMNS),
+                  x["announce"], "OK" if x["ok"] else "검산X")

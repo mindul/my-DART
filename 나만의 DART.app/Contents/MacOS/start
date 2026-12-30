@@ -1,0 +1,13 @@
+#!/bin/bash
+# 더블클릭하면 창 없이 앱을 켜고 브라우저를 연다.
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+say() { osascript -e "display dialog \"$1\" with title \"나만의 DART\" buttons {\"확인\"} default button 1" >/dev/null; exit 1; }
+[ -f "$ROOT/app/server.py" ] || say "이 실행 파일은 my-DART 폴더 안에 두고 눌러 주세요."
+PY=""
+for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
+  [ -x "$p" ] && PY="$p" && break
+done
+if [ -z "$PY" ] && xcode-select -p >/dev/null 2>&1; then PY=/usr/bin/python3; fi
+[ -n "$PY" ] || say "파이썬이 필요해요. python.org에서 설치한 뒤 다시 눌러 주세요."
+"$PY" "$ROOT/app/server.py" || say "앱을 켜지 못했어요. 다른 프로그램이 8800번 주소를 쓰고 있을 수 있어요."
