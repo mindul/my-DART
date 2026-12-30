@@ -93,3 +93,8 @@ data/               관심 기업 목록과 받아온 자료
 - 투자 권유가 아닙니다. 브리핑은 AI가 쓴 글이라 틀릴 수 있으니 출처를 확인하세요.
 - 자료 출처: DART 정기보고서(금융감독원), 주가는 네이버 증권
 - 글꼴: [Pretendard](https://github.com/orioncactus/pretendard) (SIL Open Font License)
+
+## 라이선스
+
+코드는 [MIT 라이선스](LICENSE)입니다. 함께 들어 있는 Pretendard 글꼴은 [SIL Open Font License](app/static/Pretendard-LICENSE.txt)를 따릅니다.
+DART 공시, 주가, 기사 등 앱이 받아오는 자료의 권리는 각 제공처에 있습니다.
