@@ -45,11 +45,11 @@ async function load(code) {
   const r = await fetch("/api/company?code=" + code);
   if (r.ok) S.data[code] = await r.json();
 }
-async function choose(code) {
+async function choose(code, home) {
   S.code = code; paintQuote(); loadQuote();
   if (!S.data[code]) await load(code);
   if (S.code !== code) return;
-  history.replaceState(null, "", "#" + code);
+  if (!home) history.replaceState(null, "", "#" + code);     // 초기화면 주소는 깨끗하게 둔다
   clampQuarter(); render();
 }
 function clampQuarter() {
@@ -527,5 +527,5 @@ function connect() {
   connect();
   S.list = await (await fetch("/api/companies")).json();
   const h = location.hash.slice(1);
-  if (!S.list.length) render(); else await choose(S.list.some(c => c.code === h) ? h : S.list[0].code);
+  if (!S.list.length) render(); else S.list.some(c => c.code === h) ? await choose(h) : await choose(S.list[0].code, true);
 })();

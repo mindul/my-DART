@@ -27,7 +27,8 @@ ACCOUNTS = {
             ("당기순이익", "당기순이익(손실)", "분기순이익", "분기순이익(손실)", "반기순이익", "반기순이익(손실)")),
     "재고": (("BS",), ("ifrs-full_Inventories", "ifrs-full_InventoriesTotal"), ("재고자산", "유동재고자산")),
     "영업현금": (("CF",), ("ifrs-full_CashFlowsFromUsedInOperatingActivities",),
-             ("영업활동현금흐름", "영업활동으로인한현금흐름", "영업활동으로인한순현금흐름")),
+             ("영업활동현금흐름", "영업활동으로인한현금흐름", "영업활동으로인한순현금흐름",
+              "영업활동순현금흐름", "영업활동순현금흐름합계")),
 }
 FLOW = ("매출", "매출원가", "판관비", "영업비용", "영업이익", "세전이익", "순이익")
 COLUMNS = ("매출", "매출원가", "매출총이익", "판관비", "영업비용", "영업이익", "세전이익", "순이익", "재고", "영업현금")
@@ -154,6 +155,14 @@ NICK = {"네이버": "NAVER", "현대차": "현대자동차", "하이닉스": "S
         "케이티": "KT", "기아차": "기아", "국민은행": "KB금융", "삼전": "삼성전자"}
 
 
+LETTERS = dict(zip("abcdefghijklmnopqrstuvwxyz", "에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 제트".split()))
+
+
+def spell(s: str) -> str:
+    """영문자를 한글로 읽어 적는다. 'LG CNS'와 'LG씨엔에스'를 같은 이름으로 알아보기 위한 것."""
+    return "".join(LETTERS.get(c, c) for c in re.sub(r"\s", "", s).lower())
+
+
 def search(text: str, limit=8) -> list[dict]:
     flat = lambda s: re.sub(r"\s", "", s).lower()
     q = flat(text)
@@ -164,6 +173,9 @@ def search(text: str, limit=8) -> list[dict]:
     for code, c in listing().items():
         n = flat(c["name"])
         rank = min((0 if n == x or code.lower() == x else 1 if n.startswith(x) or code.lower().startswith(x) else 2 if x in n else 9) for x in qs)
+        if rank == 9:
+            n2, x2 = spell(n), spell(q)
+            rank = 0.5 if n2 == x2 else 4 if len(q) > 1 and n2.startswith(x2) else 5 if len(q) > 1 and x2 in n2 else 9
         if rank < 9:
             hits.append((rank, len(n), n, code, c["name"]))
     return [{"code": h[3], "name": h[4]} for h in sorted(hits)[:limit]]
@@ -308,15 +320,20 @@ def fetch_company(code: str) -> bool:
 
 
 def announce_dates(exch: list[dict], latest: dict) -> dict:
-    """분기 -> '연결재무제표 기준 잠정실적' 공시가 처음 나온 날."""
+    """분기 -> '연결재무제표 기준 잠정실적' 공시가 처음 나온 날.
+
+    4분기에 잠정실적이 없으면 '매출액 또는 손익구조 변동' 공시 날짜를 대신 쓴다.
+    """
     out = {}
-    hits = [(x["rcept_dt"], x["report_nm"].strip().startswith("[기재정정]")) for x in exch
-            if "연결재무제표기준영업(잠정)실적" in x["report_nm"].replace(" ", "")]
+    pick = lambda word: [(x["rcept_dt"], x["report_nm"].strip().startswith("[기재정정]")) for x in exch
+                         if word in x["report_nm"].replace(" ", "")]
+    early, yearly = pick("연결재무제표기준영업(잠정)실적"), pick("매출액또는손익구조")
     for k in latest:
         y, q = map(int, k.split("-"))
         start = qend(y, q)
         nxt = qend(y + (q == 4), q % 4 + 1)
-        inside = [(d, fix) for d, fix in hits if start.strftime("%Y%m%d") < d <= nxt.strftime("%Y%m%d")]
+        within = lambda hits: [(d, fix) for d, fix in hits if start.strftime("%Y%m%d") < d <= nxt.strftime("%Y%m%d")]
+        inside = within(early) or (within(yearly) if q == 4 else [])
         first = sorted(d for d, fix in inside if not fix) or sorted(d for d, _ in inside)
         if first:
             out[k] = f"{first[0][:4]}-{first[0][4:6]}-{first[0][6:]}"
@@ -366,8 +383,10 @@ def _num(v):
 
 def _row(rows, metric):
     divs, ids, names = ACCOUNTS[metric]
+    # 분류 코드를 잘못 붙인 보고서가 있다(예: '영업비용'에 매출원가 코드). 이름이 다른 항목이면 코드를 믿지 않는다
+    others = {n for m, (_, _, ns) in ACCOUNTS.items() if m != metric for n in ns}
     for div in divs:
-        for test in (lambda x: x["account_id"] in ids, lambda x: re.sub(r"\s", "", x["account_nm"]) in names):
+        for test in (lambda x: x["account_id"] in ids and re.sub(r"\s", "", x["account_nm"]) not in others, lambda x: re.sub(r"\s", "", x["account_nm"]) in names):
             for x in rows or []:
                 if x["sj_div"] == div and test(x) and _num(x["thstrm_amount"]) is not None:
                     return x

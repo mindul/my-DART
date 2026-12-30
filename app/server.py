@@ -29,9 +29,12 @@ def tell(**msg):
 
 # ---------- 새 보고서 확인 ----------
 
-def refresh_all():
+def refresh_all(everything=False):
+    """새 보고서는 앱을 켤 때 한 번만 모두 확인한다(everything).
+    화면을 열 때는 아직 자료가 없거나 앞서 받지 못한 회사만 받는다."""
     with JLOCK:
-        if REFRESH["busy"] or time.time() - REFRESH["at"] < 60:
+        todo = companies() if everything else [c for c in companies() if REFRESH["errors"].get(c["code"]) or not build(c["code"])]
+        if REFRESH["busy"] or not todo or (not everything and time.time() - REFRESH["at"] < 60):
             return
         REFRESH["busy"] = True
 
@@ -51,7 +54,7 @@ def refresh_all():
 
     try:
         with ThreadPoolExecutor(3) as ex:
-            list(ex.map(one, companies()))
+            list(ex.map(one, todo))
         export_csv()
     finally:
         REFRESH.update(busy=False, at=time.time())
@@ -229,6 +232,7 @@ def serve():
                 srv.shutdown()
                 return
     threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=refresh_all, args=(True,), daemon=True).start()
     srv.serve_forever()
     os._exit(0)
 
