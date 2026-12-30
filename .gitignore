@@ -2,8 +2,9 @@
 .env
 .env.*
 
-# 내 관심 기업 목록과 앱이 받아온 자료
-data/
+# 앱이 스스로 다시 받아오는 자료 (관심기업 목록만 올린다)
+data/*
+!data/관심기업.csv
 
 __pycache__/
 .playwright-mcp/
