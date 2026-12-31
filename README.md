@@ -3,6 +3,8 @@
 관심 기업의 분기 실적을 DART(금융감독원 전자공시)에서 가져와 내 PC에서 보는 대시보드입니다.
 숫자는 프로그램이 DART 자료로 계산하고, 이익이 달라진 이유는 AI가 뉴스에서 찾아 출처를 붙입니다.
 
+> 이 프로젝트는 [ONION BI(어니언비아이)의 "나만의 DART"](https://www.onionbi.co.kr/resources/my-dart/?utm_source=youtube&utm_medium=description&utm_campaign=my_dart_app)를 복제한 것입니다.
+
 ![대시보드 화면](docs/screenshot.png)
 
 ## 볼 수 있는 것
