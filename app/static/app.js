@@ -80,6 +80,7 @@ function render() {
   $("#quarters").innerHTML = [1, 2, 3, 4].map(q => `<button data-q="${q}" aria-pressed="${q === S.q}" ${open8().some(x => x.y === S.y && x.q === q) ? "" : "disabled"}>Q${q}</button>`).join("");
   S.metrics = S.metrics.filter(m => !none(m));      // 이 회사에 없는 지표를 고른 채로 오면 잠겨서 끌 수도 없다
   if (!S.metrics.length) S.metrics = ["영업이익"];
+  dividend();       // 이 칸의 높이에 따라 그래프 자리가 달라지므로 먼저 그린다
   kpis(c, p); trend(); table(c, p); fall(c, p); brief();
 }
 
@@ -87,6 +88,7 @@ function render() {
 const Q = {};
 function paintQuote() {
   const code = S.code, x = Q[code];
+  if (code && cur()) dividend();      // 지금 주가 기준 배당수익률도 주가를 따라 바뀐다
   if (!code) { $("#quote").innerHTML = ""; return; }
   const t = x && (x.diff > 0 ? "+" : "") + x.diff.toLocaleString("ko") + `(${Math.abs(x.rate).toFixed(2)}%)`;
   $("#quote").innerHTML = (x ? `<span class="muted">${x.open ? "현재가" : "종가 " + md(x.day)}</span><b>${x.price.toLocaleString("ko")}원</b><span class="chg ${cls(x.diff)}">${t}</span>` : "")
@@ -478,6 +480,35 @@ function paintBrief() {
 }
 const tick = () => { const e = $("#sec"); if (e) e.textContent = Math.max(0, Math.round((Date.now() - S.t0) / 1000)) + "초"; };
 setInterval(tick, 1000);
+
+// ---------- 배당 ----------
+function dividend() {
+  const d = D().dividends, key = (y, q) => d?.by[`${y}-${q}`], a = key(S.y, S.q), b = key(S.y - 1, S.q), pref = d?.pref;
+  const span = S.q === 1 ? "1~3월" : `1~${S.q * 3}월`, latest = D().quarters.at(-1) === cur(), year = latest ? d?.year : null;
+  const won = n => Math.round(n).toLocaleString("ko") + "원", pct = n => n == null ? "–" : n.toFixed(n < .1 ? 2 : 1) + "%";
+  $("#diviSub").textContent = `${S.y}년 ${S.q === 4 ? "한 해" : span + " 누적"} (배당 기준일 기준) · 작년 같은 기간과 비교`;
+  const say = t => { $("#dividend").innerHTML = `<p class="empty">${t}</p>`; };
+  if (!d) return say("배당 자료를 아직 받지 못했어요.");
+  if (!a && !year?.won) return say("이 보고서의 배당 자료가 DART에 없어요.");
+  if (a && !a.per && !a.pref && !b?.per && !year?.won) return say(`${S.y}년 ${S.q === 4 ? "" : span}에는 배당이 없어요.`);
+
+  const cell = (l, n, s, g) => `<div><span class="l">${l}</span><span class="n">${n}</span>${g ? `<span class="g ${cls(g.dir)}">${arrow(g.dir)}${g.text}</span>` : ""}<span class="s">${s}</span></div>`;
+  // 누적 금액 한 칸: 모름은 '–', 0은 '없음'
+  const sum = (l, k, f) => {
+    const x = a?.[k], y = b?.[k];
+    return cell(l, x == null ? "–" : x ? f(x) : "없음", !a ? "DART에 자료 없음" : y == null ? "작년 자료 없음" : y ? "작년 " + f(y) : "작년 없음",
+      x && y ? (x === y ? {dir: 0, text: "작년과 같음"} : change(x, y)) : null);
+  };
+  const price = Q[S.code]?.price, who = pref ? "보통주 · " : "";
+  const till = year && (year.y !== S.y || year.q !== S.q) ? `${year.q * 3}월까지 1년` : "최근 1년";
+  $("#dividend").innerHTML = `<div class="cells"><div class="two">`
+    + cell("배당수익률 · 공시 기준", pct(a?.rate), !a ? "DART에 자료 없음" : !a.per ? `${span} 배당 없음` : a.rate == null ? "보고서에 적지 않음" : pref ? `보통주 · 우선주는 ${pct(a.prefRate)}` : "배당 기준일 무렵 주가로 계산")
+    + (latest ? cell("배당수익률 · 지금 주가 기준", year && price ? pct(year.won / price * 100) : "–",
+        !year ? "1년치를 계산할 수 없음" : !price ? "주가를 받지 못함" : `${who}${till} ${won(year.won)}`) : "")
+    + `</div>` + sum("주당 배당금" + (pref ? " · 보통주" : ""), "per", won) + (pref ? sum("주당 배당금 · 우선주", "pref", won) : "")
+    + sum("배당금 총액", "total", money)
+    + cell("배당성향", pct(a?.payout), !a ? "DART에 자료 없음" : (b?.payout != null ? `작년 ${pct(b.payout)} · ` : "") + "순이익 중 배당 몫") + `</div>`;
+}
 
 // ---------- 말풍선 ----------
 function tip(h, x, y) { const t = $("#tip"); t.innerHTML = h; t.hidden = false;

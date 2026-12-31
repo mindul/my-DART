@@ -196,10 +196,11 @@ def add_company(code: str, name="", index=None) -> str | None:
         if about.get("acc_mt") != "12":
             raise DartError(f"{info['name']}은(는) {int(about.get('acc_mt') or 0)}월 결산이라 분기를 맞출 수 없어요. 12월 결산 회사만 볼 수 있어요.")
         fetch_company(code)
-        try:
-            fetch_prices(code)
-        except DartError:
-            pass        # 주가는 화면을 열 때 다시 받는다
+        for more in (fetch_prices, fetch_dividends):
+            try:
+                more(code)
+            except DartError:
+                pass        # 주가와 배당은 앱을 다시 켤 때 또 받는다
         d = build(code)
         if not d:
             raise DartError(f"{info['name']}은(는) 연결 재무제표가 없어서 보여줄 수 없어요.")
@@ -319,6 +320,43 @@ def fetch_company(code: str) -> bool:
     return changed
 
 
+DIV_LOCK = threading.Lock()
+
+
+def fetch_dividends(code: str) -> bool:
+    """실적을 받아 둔 보고서마다 '배당에 관한 사항'을 받는다. 무언가 바뀌었으면 True.
+
+    실적과 따로 기록해, 배당을 못 받아도 실적은 그대로 나오고 다음에 다시 받는다."""
+    corp = listing().get(code, {}).get("corp")
+    reports = (read_json(RAW / f"{code}_공시.json") or {}).get("reports", {})
+    path = RAW / f"{code}_배당.json"
+    old = read_json(path, {})
+    now = time.time()
+
+    def need(k):
+        have = old.get(k, {})
+        return have.get("no") != reports[k]["no"] or not (have.get("done") or now - have["tried"] < 3600)
+
+    def one(k):
+        y, q = map(int, k.split("-"))
+        no, have = reports[k]["no"], old.get(k, {})
+        rows = dart_json("alotMatter.json", corp_code=corp, bsns_year=y, reprt_code=REPORTS[q]).get("list", [])
+        first = have["first"] if have.get("no") == no else now
+        # 정정본의 자료가 늦게 올라오는 일이 있어 사흘까지는 다시 묻는다
+        done = bool(rows) and rows[0].get("rcept_no", "") >= no or now - first > 3 * 86400
+        keep = [{f: x.get(f, "") for f in ("se", "stock_knd", "thstrm")} for x in rows]
+        return k, {"no": no, "first": first, "tried": now, "done": done, "rows": keep or have.get("rows", [])}
+
+    todo = [k for k in reports if need(k)]
+    if not corp or not todo:
+        return False
+    with ThreadPoolExecutor(4) as ex:
+        got = dict(ex.map(one, todo))
+    with DIV_LOCK:
+        save_json(path, {**read_json(path, {}), **got})
+    return any(got[k]["rows"] != old.get(k, {}).get("rows") for k in got)
+
+
 def announce_dates(exch: list[dict], latest: dict) -> dict:
     """분기 -> '연결재무제표 기준 잠정실적' 공시가 처음 나온 날.
 
@@ -403,6 +441,47 @@ def _pick(rows, metric, *fields):
     return None
 
 
+def _div(rows) -> dict | None:
+    """보고서 한 건의 배당(1월부터의 누적). '-'는 배당 없음(0), 줄 자체가 없으면 모름(None)."""
+    def num(x):
+        s = (x["thstrm"] or "").replace(",", "").strip()
+        return 0 if s in ("-", "") else float(s) if re.fullmatch(r"-?\d+(\.\d+)?", s) else None
+
+    find = lambda word: [x for x in rows if word in re.sub(r"\s", "", x["se"])]
+    other = lambda x: "우선" in x["stock_knd"] or "종류" in x["stock_knd"]
+    per, rate = find("주당현금배당금"), find("현금배당수익률")
+    # 배당이 없는 회사는 주식 종류까지 '-'로 적기도 한다. 그때는 첫 줄을 보통주로 본다
+    common = lambda xs: next((x for x in xs if "보통" in x["stock_knd"]), None) or next((x for x in xs if not other(x)), None)
+    pref = lambda xs: next((x for x in xs if other(x) and num(x)), None)
+    main = common(per)
+    if main is None or num(main) is None:
+        return None
+    first = lambda xs: num(xs[0]) if xs else None
+    val = lambda x: (num(x) or None) if x else None         # 수익률과 성향의 '-'는 0이 아니라 적지 않은 것
+    total = first(find("현금배당금총액"))
+    return {"per": num(main), "pref": num(pref(per)) if pref(per) else 0,
+            "total": None if total is None else int(total * 1_000_000), "payout": first(find("현금배당성향")) or None,
+            "rate": val(common(rate)), "prefRate": val(pref(rate)), "face": first(find("주당액면가액"))}
+
+
+def dividends(code: str) -> dict | None:
+    """분기 -> 누적 배당, 그리고 자료가 있는 마지막 분기까지의 최근 1년 주당 배당금."""
+    raw = read_json(RAW / f"{code}_배당.json")
+    if not raw:
+        return None
+    by = {k: _div(x["rows"]) for k, x in raw.items()}
+    year = None
+    for y, q in sorted((tuple(map(int, k.split("-"))) for k in by if by[k]), reverse=True)[:1]:
+        now = by[f"{y}-{q}"]
+        parts = [now] if q == 4 else [now, by.get(f"{y - 1}-4"), by.get(f"{y - 1}-{q}")]
+        # 액면분할을 하면 앞뒤의 주당 금액을 더할 수 없다
+        if None not in parts and len({p["face"] for p in parts if p["face"]}) <= 1:
+            won = now["per"] if q == 4 else parts[0]["per"] + parts[1]["per"] - parts[2]["per"]
+            if won >= 0:
+                year = {"y": y, "q": q, "won": won}
+    return {"by": by, "year": year, "pref": any(d and d["pref"] for d in by.values())}
+
+
 def build(code: str) -> dict | None:
     """저장된 원본으로 12개 분기 표를 만든다. 모르는 값은 None으로 둔다."""
     meta = read_json(RAW / f"{code}_공시.json")
@@ -471,7 +550,8 @@ def build(code: str) -> dict | None:
                          "split": split and ok, "ok": ok, "notes": notes, "rcept": rep.get("got") or rep.get("no"),
                          "kind": rep.get("kind"), "announce": meta["announce"].get(f"{y}-{q}")})
     price = read_json(RAW / f"{code}_주가.json", {})
-    return {"code": code, "quarters": quarters, "prices": price.get("rows", []), "checked": meta["checked"]}
+    return {"code": code, "quarters": quarters, "prices": price.get("rows", []), "checked": meta["checked"],
+            "dividends": dividends(code)}
 
 
 def tol(rev):   # 반올림 차이만 허용한다 (최소 300만 원)
@@ -513,7 +593,7 @@ def export_csv():
 
 if __name__ == "__main__":
     def job(c):
-        fetch_company(c["code"]); fetch_prices(c["code"])
+        fetch_company(c["code"]); fetch_prices(c["code"]); fetch_dividends(c["code"])
     with ThreadPoolExecutor(3) as ex:
         list(ex.map(job, companies()))
     export_csv()

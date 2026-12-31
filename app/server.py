@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import briefing, phone
 from applog import log, start as start_log
 from dart_core import (DartError, RAW, add_company, build, change_company, companies, export_csv, fetch_company,
-                       fetch_prices, quote, read_json, search)
+                       fetch_dividends, fetch_prices, quote, read_json, search)
 
 PORT = 8800
 URL = f"http://127.0.0.1:{PORT}"
@@ -55,6 +55,11 @@ def refresh_all(everything=False):
         except (DartError, OSError, ValueError) as e:
             err = err or f"주가: {e}"
             log.warning("%s 주가 받기 실패: %s", code, e)
+        try:
+            fetch_dividends(code)
+        except (DartError, OSError, ValueError, KeyError) as e:
+            err = err or (f"배당: {e}" if isinstance(e, DartError) else "배당 자료를 읽지 못했어요.")
+            log.warning("%s 배당 받기 실패: %s", code, e, exc_info=not isinstance(e, DartError))
         REFRESH["errors"][code] = err
         tell(t="data", code=code)
 
