@@ -136,12 +136,18 @@ def listing() -> dict:
         if have and time.time() - path.stat().st_mtime < 7 * 86400:
             return have
         try:
-            z = zipfile.ZipFile(io.BytesIO(dart("corpCode.xml")))
-            xml = z.read(z.namelist()[0]).decode("utf-8")
-        except (DartError, zipfile.BadZipFile):
+            body = dart("corpCode.xml")
+            try:
+                z = zipfile.ZipFile(io.BytesIO(body))
+                xml = z.read(z.namelist()[0]).decode("utf-8")
+            except zipfile.BadZipFile:      # 거절할 때는 압축 파일 대신 이유를 적은 글이 온다
+                why = re.search(r"<message>\s*(.*?)\s*</message>", body.decode("utf-8", "replace"), re.S)
+                raise DartError(f"DART가 거절했어요: {html.unescape(why.group(1))}" if why else
+                                "DART에서 회사 목록을 받지 못했어요. 잠시 뒤 다시 해 주세요.") from None
+        except DartError:
             if have:
                 return have
-            raise DartError("DART에서 회사 목록을 받지 못했어요. 인터넷과 인증키를 확인해 주세요.") from None
+            raise
         for block in re.findall(r"<list>(.*?)</list>", xml, re.S):
             tag = lambda t: html.unescape(re.search(rf"<{t}>\s*(.*?)\s*</{t}>", block, re.S).group(1))
             if tag("stock_code"):

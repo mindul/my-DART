@@ -1,7 +1,8 @@
 """숫자 계산과 받아오기 검사. 인터넷과 data 폴더를 쓰지 않는다.
 
 실행: python3 -m unittest discover tests"""
-import sys, tempfile, time, unittest
+import os, sys, tempfile, time, unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -10,6 +11,7 @@ import briefing
 import dart_core as core
 
 CODE = "000001"
+REAL_LISTING = core.listing       # 아래 검사들은 대부분 가짜 목록을 쓴다
 FIELDS = ("thstrm_amount", "thstrm_add_amount", "frmtrm_amount", "frmtrm_q_amount", "frmtrm_add_amount")
 NAMES = {"매출": ("IS", "ifrs-full_Revenue", "매출액"), "매출원가": ("IS", "ifrs-full_CostOfSales", "매출원가"),
          "판관비": ("IS", "dart_TotalSellingGeneralAdministrativeExpenses", "판매비와관리비"),
@@ -130,6 +132,48 @@ class AddCompany(Base):
                 self.assertIsNone(core.add_company(CODE))
                 self.assertEqual(core.companies(), [{"name": "시험", "code": CODE}])
                 self.assertEqual(broken.call_count, 2)
+
+
+class FirstRunErrors(Base):
+    """처음 켰을 때 회사 목록을 못 받으면, 뭉뚱그리지 않고 진짜 원인을 알려 준다."""
+    def setUp(self):
+        super().setUp()
+        self.patch(ROOT=self.raw, listing=REAL_LISTING)
+
+    def key(self):
+        (self.raw / ".env").write_text("DART_API_KEY=" + "0" * 40, "utf-8")
+
+    def message(self):
+        with self.assertRaises(core.DartError) as caught:
+            core.listing()
+        return str(caught.exception)
+
+    def test_no_env_file(self):
+        self.assertIn(".env 파일이 없어요", self.message())
+
+    def test_wrong_key(self):
+        self.key()
+        body = "<result><status>010</status><message>등록되지 않은 인증키입니다.</message></result>".encode()
+        self.patch(http_get=lambda *a, **k: body)
+        self.assertEqual(self.message(), "DART가 거절했어요: 등록되지 않은 인증키입니다.")
+
+    def test_unknown_answer(self):
+        self.key()
+        self.patch(http_get=lambda *a, **k: b"<html>error</html>")
+        self.assertIn("회사 목록을 받지 못했어요", self.message())
+
+    def test_no_connection(self):
+        self.key()
+        with mock.patch.object(core.urllib.request, "urlopen", side_effect=core.urllib.error.URLError("x")), mock.patch.object(core.time, "sleep"):
+            message = self.message()
+        self.assertEqual(message, "인터넷 연결에 문제가 있어요 (URLError)")
+
+    def test_old_list_is_used_when_refresh_fails(self):
+        have = {CODE: {"name": "시험", "corp": "1"}}
+        core.save_json(self.raw / "상장회사.json", have)
+        old = time.time() - 8 * 86400
+        os.utime(self.raw / "상장회사.json", (old, old))
+        self.assertEqual(core.listing(), have)
 
 
 class BannedWords(unittest.TestCase):
