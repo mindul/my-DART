@@ -414,7 +414,7 @@ const closeCalc = () => { if ($("#drawer").hidden) return; $("#drawer").hidden =
 // ---------- 휴대폰에서 보기 ----------
 const ON_PC = ["127.0.0.1", "localhost"].includes(location.hostname);
 $("#phone").hidden = !ON_PC;
-if (!ON_PC) $("#off").textContent = "컴퓨터와 연결이 끊겼어요. 컴퓨터가 켜져 있는지, 같은 와이파이인지 확인하고 ‘나만의 DART’를 켜 주세요.";
+if (!ON_PC) $("#off").textContent = "컴퓨터와 연결이 끊겼어요. 컴퓨터가 켜져 있는지, 같은 와이파이인지 확인하고 컴퓨터에서 ‘나만의 DART’(또는 launch.command)를 켜 주세요.";
 async function phoneHelp() {
   let r; try { r = await (await fetch("/api/phone")).json(); } catch { r = {error: "앱과 연결이 끊겼어요."}; }
   const n = r.qr?.length, qr = r.qr && `<svg class="qr" viewBox="-4 -4 ${n + 8} ${n + 8}" shape-rendering="crispEdges" role="img" aria-label="휴대폰 연결용 QR"><path fill="#fff" d="M-4-4h${n + 8}v${n + 8}h-${n + 8}z"/><path fill="#000" d="${r.qr.map((row, y) => [...row].map((b, x) => b === "1" ? `M${x} ${y}h1v1h-1z` : "").join("")).join("")}"/></svg>`;
