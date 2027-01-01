@@ -294,9 +294,10 @@ def fetch_company(code: str) -> bool:
                  "thstrm_add_amount", "frmtrm_amount", "frmtrm_q_amount", "frmtrm_add_amount")}
                 for x in d.get("list", []) if x["sj_div"] in ("IS", "CIS", "BS", "CF")]
         got = d["list"][0]["rcept_no"] if rows else ""
-        old_age = time.time() - prev.get("first", time.time())
-        rec = {**new, "got": got, "tried": time.time(), "first": prev.get("first", time.time()) if prev.get("no") == new["no"] else time.time(),
-               "done": bool(rows) and (got >= new["no"] or old_age > 3 * 86400)}
+        now = time.time()
+        first = prev.get("first", now) if prev.get("no") == new["no"] else now      # 정정본이 나오면 기다린 날을 새로 센다
+        rec = {**new, "got": got, "tried": now, "first": first,
+               "done": bool(rows) and (got >= new["no"] or now - first > 3 * 86400)}
         if not rows:
             return k, rec, False
         before = read_json(path)
@@ -305,8 +306,9 @@ def fetch_company(code: str) -> bool:
         return k, rec, before != rows
 
     window = [f"{y}-{q}" for y, q in quarter_list(max(tuple(map(int, k.split("-"))) for k in latest))] if latest else []
-    # 가장 이른 분기의 4분기 계산에는 같은 해 3분기 보고서도 필요하다
-    extra = {f"{w[:4]}-3" for w in window if w.endswith("-4")}
+    # 누적에서 앞 분기까지를 빼려면, 가장 이른 분기의 바로 앞 보고서도 필요하다 (1분기는 뺄 것이 없다)
+    y0, q0 = map(int, window[0].split("-")) if window else (0, 1)
+    extra = {f"{y0}-{q0 - 1}"} if q0 > 1 else set()
     with ThreadPoolExecutor(4) as ex:
         reports = dict(old["reports"])
         for k, rec, ch in ex.map(one, [k for k in latest if k in set(window) | extra]):
@@ -507,9 +509,12 @@ def build(code: str) -> dict | None:
             if q == 1:
                 now, prev = now + ("thstrm_add_amount",), prev + ("frmtrm_add_amount",)
             return newest(y, q, metric, now, prev)
-        year = newest(y, 4, metric, ("thstrm_amount",), ("frmtrm_amount",))
-        nine = newest(y, 3, metric, ("thstrm_add_amount",), ("frmtrm_add_amount",))
-        return None if year is None or nine is None else year - nine
+        # 고친 숫자와 고치기 전 숫자를 섞어 빼면 틀린다. 둘 다 고친 값이거나, 둘 다 그때 보고서 값이어야 한다
+        for year, nine in ((_pick(raw.get((y + 1, 4)), metric, "frmtrm_amount"), _pick(raw.get((y + 1, 3)), metric, "frmtrm_add_amount")),
+                           (_pick(raw.get((y, 4)), metric, "thstrm_amount"), _pick(raw.get((y, 3)), metric, "thstrm_add_amount"))):
+            if year is not None and nine is not None:
+                return year - nine
+        return None
 
     def cash_ytd(y, q):     # 현금흐름표는 언제나 1월부터의 누적으로 공시된다
         return _pick(raw.get((y, q)), "영업현금", "thstrm_amount", "thstrm_add_amount")
@@ -519,11 +524,10 @@ def build(code: str) -> dict | None:
         v = {m: flow(y, q, m) for m in FLOW}
         notes = {}
         rev, op = v["매출"], v["영업이익"]
-        for m in ("매출원가", "판관비", "영업비용"):      # 비용을 음수로 적은 보고서의 부호만 맞춘다
-            if v[m] is not None and v[m] < 0 and rev and op is not None:
-                parts = [v["매출원가"], v["판관비"]] if m != "영업비용" else [v[m]]
-                if None not in parts and abs(rev + sum(parts) - op) <= tol(rev):
-                    v[m] = -v[m]
+        for ms in (("매출원가", "판관비"), ("영업비용",)):      # 비용을 음수로 적은 보고서의 부호만 맞춘다
+            parts = [v[m] for m in ms]
+            if rev and op is not None and None not in parts and min(parts) < 0 and abs(rev + sum(parts) - op) <= tol(rev):
+                v.update({m: -v[m] for m in ms})
         v["매출총이익"] = rev - v["매출원가"] if rev is not None and v["매출원가"] is not None else None
         split = v["매출원가"] is not None and v["판관비"] is not None
         if split:

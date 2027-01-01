@@ -101,6 +101,7 @@ app/server.py       내 PC와 연결한 휴대폰에서만 열리는 웹 서버
 app/phone.py        휴대폰 확인(숫자, QR)
 app/applog.py       오류 기록
 app/static/         화면
+tests/              숫자 계산 검사 (python3 -m unittest discover tests)
 data/               관심 기업 목록과 받아온 자료 (앱이 만듦)
 ```
 

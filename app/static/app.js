@@ -209,7 +209,7 @@ function kpis(c, p) {
   };
   $("#kpis").innerHTML = `<div class="kpi co-card"><div><h2>${esc(name)}</h2><span class="muted">${S.code}</span></div>
     <a class="btn" target="_blank" rel="noopener" href="https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${encodeURIComponent(c.rcept)}">DART 원문</a></div>`
-    + one("매출", "작년 " + money(p?.v["매출"])) + one("영업이익", "영업이익률 " + pc(val(c, "영업이익률"))) + one("순이익", "순이익률 " + pc(c.v["매출"] ? c.v["순이익"] / c.v["매출"] : null));
+    + one("매출", "작년 " + money(p?.v["매출"])) + one("영업이익", "영업이익률 " + pc(val(c, "영업이익률"))) + one("순이익", "순이익률 " + pc(c.v["매출"] && c.v["순이익"] != null ? c.v["순이익"] / c.v["매출"] : null));
 }
 
 // 보기 좋은 눈금 간격

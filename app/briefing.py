@@ -13,7 +13,7 @@ from dart_core import DATA, NICK, build, companies, listing, read_json, save_jso
 MODEL = "claude-sonnet-5-6"
 FOLDER = DATA / "브리핑"
 ALIAS = {"NAVER": ["네이버", "NAVER"], "HD현대중공업": ["HD현대중공업", "현대중공업"]}
-BANNED = re.compile(r"매수|매도|사세요|파세요|팔아|사야|추천|유망|목표\s?주가|저평가|고평가|주가.{0,8}(오를|상승|뛸)|오를 것|투자의견")
+BANNED = re.compile(r"매수|매도|사세요|파세요|팔아(?:라|야)|팔아\s?(?:보|두|치우|버리)세요|사야|추천|유망|목표\s?주가|저평가|고평가|(?<!수)주가.{0,8}(오를|상승|뛸)|오를 것|투자의견")
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 PROCS: set[subprocess.Popen] = set()
 SLOTS = threading.Semaphore(2)      # AI는 한 번에 두 회사까지만
