@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv, html, io, json, re, threading, time, urllib.parse, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+from itertools import combinations
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,9 +26,17 @@ ACCOUNTS = {
              ("법인세비용차감전순이익", "법인세비용차감전순이익(손실)", "법인세차감전순이익")),
     "순이익": (("IS", "CIS"), ("ifrs-full_ProfitLoss",),
             ("당기순이익", "당기순이익(손실)", "분기순이익", "분기순이익(손실)", "반기순이익", "반기순이익(손실)")),
-    # 판관비 밖에 따로 적는 회사가 있는 비용
-    "연구개발비": (("IS", "CIS"), ("ifrs-full_ResearchAndDevelopmentExpense",), ("연구개발비", "경상연구개발비", "경상개발비")),
-    "대손상각비": (("IS", "CIS"), ("dart_BadDebtExpenses",), ("대손상각비", "대손충당금환입(대손상각비)")),
+    # 판관비를 다르게 적거나, 판관비 밖에 따로 적는 회사가 있는 비용 (판관비를 맞춰 볼 때만 쓴다)
+    "판매일반관리비": (("IS", "CIS"), ("ifrs-full_SellingGeneralAndAdministrativeExpense",), ("판매및일반관리비", "판매비와일반관리비", "판매비및일반관리비")),
+    "판매비": (("IS", "CIS"), ("ifrs-full_SellingExpense",), ("판매비",)),
+    "관리비": (("IS", "CIS"), ("ifrs-full_GeneralAndAdministrativeExpense",), ("관리비", "일반관리비")),
+    "연구개발비": (("IS", "CIS"), ("ifrs-full_ResearchAndDevelopmentExpense", "dart_OrdinaryDevelopmentExpense",
+                            "dart_OrdinaryDevelopmentExpenseSellingGeneralAdministrativeExpenses"),
+              ("연구개발비", "경상연구개발비", "경상개발비", "경상연구비")),
+    "대손상각비": (("IS", "CIS"), ("dart_BadDebtExpenses", "dart_BadDebtExpensesSellingGeneralAdministrativeExpenses"),
+              ("대손상각비", "대손충당금환입(대손상각비)", "대손상각비(대손충당금환입)")),
+    "기타영업비용": (("IS", "CIS"), ("dart_OtherOperatingExpense",), ("기타영업비용",)),
+    "기타영업수익": (("IS", "CIS"), ("dart_OtherOperatingIncome",), ("기타영업수익",)),
     "재고": (("BS",), ("ifrs-full_Inventories", "ifrs-full_InventoriesTotal"), ("재고자산", "유동재고자산")),
     "영업현금": (("CF",), ("ifrs-full_CashFlowsFromUsedInOperatingActivities",),
              ("영업활동현금흐름", "영업활동으로인한현금흐름", "영업활동으로인한순현금흐름",
@@ -430,12 +439,17 @@ def _num(v):
     return int(v) if re.fullmatch(r"-?\d+", v) else None
 
 
+def _name(x):
+    """항목 이름에서 빈칸과 앞 번호('I.', 'Ⅲ.', '1.')를 뺀다."""
+    return re.sub(r"^(?:[IVX]+|[\u2160-\u217f]+|\d+)\.", "", re.sub(r"\s", "", x["account_nm"]))
+
+
 def _row(rows, metric):
     divs, ids, names = ACCOUNTS[metric]
     # 분류 코드를 잘못 붙인 보고서가 있다(예: '영업비용'에 매출원가 코드). 이름이 다른 항목이면 코드를 믿지 않는다
     others = {n for m, (_, _, ns) in ACCOUNTS.items() if m != metric for n in ns}
     for div in divs:
-        for test in (lambda x: x["account_id"] in ids and re.sub(r"\s", "", x["account_nm"]) not in others, lambda x: re.sub(r"\s", "", x["account_nm"]) in names):
+        for test in (lambda x: x["account_id"] in ids and _name(x) not in others, lambda x: _name(x) in names):
             for x in rows or []:
                 if x["sj_div"] == div and test(x) and _num(x["thstrm_amount"]) is not None:
                     return x
@@ -512,6 +526,12 @@ def build(code: str) -> dict | None:
         v = _pick(raw.get((y + 1, q)), metric, *prev_fields)
         return v if v is not None else _pick(raw.get((y, q)), metric, *now_fields)
 
+    def year_and_nine(y):
+        """1년치와 9개월치를 읽는 함수의 짝: 둘 다 고친 값, 그다음 둘 다 그때 보고서 값."""
+        read = lambda key, field: lambda metric: _pick(raw.get(key), metric, field)
+        return ((read((y + 1, 4), "frmtrm_amount"), read((y + 1, 3), "frmtrm_add_amount")),
+                (read((y, 4), "thstrm_amount"), read((y, 3), "thstrm_add_amount")))
+
     def flow(y, q, metric):
         if q < 4:
             now, prev = (("thstrm_amount",), ("frmtrm_q_amount",))
@@ -519,8 +539,8 @@ def build(code: str) -> dict | None:
                 now, prev = now + ("thstrm_add_amount",), prev + ("frmtrm_add_amount",)
             return newest(y, q, metric, now, prev)
         # 고친 숫자와 고치기 전 숫자를 섞어 빼면 틀린다. 둘 다 고친 값이거나, 둘 다 그때 보고서 값이어야 한다
-        for year, nine in ((_pick(raw.get((y + 1, 4)), metric, "frmtrm_amount"), _pick(raw.get((y + 1, 3)), metric, "frmtrm_add_amount")),
-                           (_pick(raw.get((y, 4)), metric, "thstrm_amount"), _pick(raw.get((y, 3)), metric, "thstrm_add_amount"))):
+        for get_year, get_nine in year_and_nine(y):
+            year, nine = get_year(metric), get_nine(metric)
             if year is not None and nine is not None:
                 return year - nine
         return None
@@ -537,15 +557,20 @@ def build(code: str) -> dict | None:
             parts = [v[m] for m in ms]
             if rev and op is not None and None not in parts and min(parts) < 0 and abs(rev + sum(parts) - op) <= tol(rev):
                 v.update({m: -v[m] for m in ms})
-        if None not in (rev, op, v["매출원가"], v["판관비"]):       # 어긋난 금액이 따로 적은 비용과 꼭 맞을 때만 판관비에 더한다
-            gap = rev - v["매출원가"] - v["판관비"] - op
-            if abs(gap) > tol(rev):
-                apart = {m: flow(y, q, m) for m in ("연구개발비", "대손상각비")}
-                for ms in (("연구개발비",), ("대손상각비",), ("연구개발비", "대손상각비")):
-                    if None not in (won := [apart[m] for m in ms]) and abs(gap - sum(won)) <= tol(rev):
-                        v["판관비"] += sum(won)
-                        notes["판관비"] = f"이 회사가 따로 공시한 {', '.join(ms)}를 판관비에 더했어요."
-                        break
+        if None not in (rev, op, v["매출원가"]) and (v["판관비"] is not None or v["영업비용"] is None):
+            want = rev - v["매출원가"] - op
+            if v["판관비"] is None or abs(want - v["판관비"]) > tol(rev):
+                found = sga(lambda m: flow(y, q, m), want, tol(rev))
+                if not found and q == 4:        # 사업보고서와 분기보고서가 판관비를 다르게 적는 회사: 각각 맞춘 뒤 뺀다
+                    for pair in year_and_nine(y):
+                        year, nine = (sga_of(get) for get in pair)
+                        if year and nine and abs(year[0] - nine[0] - want) <= tol(rev):
+                            found = year[0] - nine[0], year[1] or nine[1]
+                            break
+                if found:
+                    v["판관비"], note = found
+                    if note:
+                        notes["판관비"] = note
         v["매출총이익"] = rev - v["매출원가"] if rev is not None and v["매출원가"] is not None else None
         split = v["매출원가"] is not None and v["판관비"] is not None
         if split:
@@ -574,6 +599,29 @@ def build(code: str) -> dict | None:
     price = read_json(RAW / f"{code}_주가.json", {})
     return {"code": code, "quarters": quarters, "prices": price.get("rows", []), "checked": meta["checked"],
             "dividends": dividends(code)}
+
+
+def sga_of(get) -> tuple[int, str] | None:
+    """보고서 한 건 안에서 매출-매출원가-영업이익과 꼭 맞는 판관비."""
+    rev, cogs, op = get("매출"), get("매출원가"), get("영업이익")
+    return None if None in (rev, cogs, op) else sga(get, rev - cogs - op, tol(rev))
+
+
+def sga(get, want, allow) -> tuple[int, str] | None:
+    """판관비를 다르게 적은 회사: 아는 항목을 더한 값이 want(매출-매출원가-영업이익)와 꼭 맞을 때만 (판관비, 알릴 말)을 돌려준다."""
+    sell, admin, other, income = get("판매비"), get("관리비"), get("기타영업비용"), get("기타영업수익")
+    bases = [(get("판관비"), ""), (get("판매일반관리비"), ""), (None if None in (sell, admin) else sell + admin, "판매비와 관리비를 더한 값이에요.")]
+    apart = {"연구개발비": get("연구개발비"), "대손상각비": get("대손상각비"),
+             "기타영업손익": None if other is None and income is None else (other or 0) - (income or 0)}
+    apart = {m: won for m, won in apart.items() if won}
+    for n in range(len(apart) + 1):         # 더하는 항목이 적은 설명부터
+        for base, note in bases:
+            for ms in combinations(apart, n):
+                total = None if base is None else base + sum(apart[m] for m in ms)
+                if total is not None and abs(total - want) <= allow:
+                    more = f"판관비에 이 회사가 따로 공시한 {', '.join(ms)}도 더했어요." if ms else ""
+                    return total, " ".join(filter(None, (note and "판관비는 " + note, more)))
+    return None
 
 
 def tol(rev):   # 반올림 차이만 허용한다 (최소 300만 원)

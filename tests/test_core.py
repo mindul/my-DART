@@ -19,6 +19,15 @@ NAMES = {"매출": ("IS", "ifrs-full_Revenue", "매출액"), "매출원가": ("I
          "연구개발비": ("CIS", "ifrs-full_ResearchAndDevelopmentExpense", "연구개발비"),
          "경상개발비": ("IS", "-표준계정코드 미사용-", "경상개발비"),
          "대손상각비": ("IS", "dart_BadDebtExpenses", "대손충당금환입(대손상각비)"),
+         "경상연구비": ("CIS", "dart_OrdinaryDevelopmentExpense", "경상연구비"),
+         "경상개발비, 판관비": ("IS", "dart_OrdinaryDevelopmentExpenseSellingGeneralAdministrativeExpenses", "경상개발비, 판관비"),
+         "대손, 판관비": ("CIS", "dart_BadDebtExpensesSellingGeneralAdministrativeExpenses", "대손상각비(대손충당금환입), 판관비"),
+         "판매일반관리비": ("CIS", "ifrs-full_SellingGeneralAndAdministrativeExpense", "판매 및 일반관리비"),
+         "판매비": ("IS", "ifrs-full_SellingExpense", "판매비"), "관리비": ("IS", "ifrs-full_GeneralAndAdministrativeExpense", "일반관리비"),
+         "판관비 코드의 판매비": ("CIS", "dart_TotalSellingGeneralAdministrativeExpenses", "판매비"),
+         "기타영업비용": ("CIS", "dart_OtherOperatingExpense", "기타영업비용"), "기타영업수익": ("CIS", "dart_OtherOperatingIncome", "기타영업수익"),
+         "번호 매출": ("CIS", "ifrs-full_GrossProfit", "I.영업수익"), "번호 비용": ("CIS", "dart_TotalSellingGeneralAdministrativeExpenses", "II. 영업비용"),
+         "번호 이익": ("CIS", "dart_OperatingIncomeLoss", "Ⅲ.영업이익(손실)"),
          "기타대손": ("IS", "dart_AllowanceForOtherDoubtfulAccounts", "기타의대손상각비"),
          "영업현금": ("CF", "ifrs-full_CashFlowsFromUsedInOperatingActivities", "영업활동현금흐름")}
 BN = 10 ** 9
@@ -97,7 +106,38 @@ class SeparateCosts(Base):
                 x = self.quarter_with(op, **extra)
                 self.assertTrue(x["ok"] and x["split"])
                 self.assertEqual((x["v"]["판관비"], x["v"]["영업비용"], x["v"]["매출총이익"]), (sga * BN, (60 + sga) * BN, 40 * BN))
-                self.assertIn(f"따로 공시한 {word}를 판관비에 더했어요", x["notes"]["판관비"])
+                self.assertIn(f"따로 공시한 {word}도 더했어요", x["notes"]["판관비"])
+
+    def only(self, op, **rows):
+        self.store({(2026, 1): [row("매출", thstrm_amount=100), row("매출원가", thstrm_amount=60), row("영업이익", thstrm_amount=op),
+                                *(row(m, thstrm_amount=v) for m, v in rows.items())]})
+        return self.quarter(2026, 1)
+
+    def test_other_ways_to_write_the_costs(self):
+        cases = {"다른 이름": (10, {"판매일반관리비": 30}, 30), "두 줄": (10, {"판매비": 12, "관리비": 18}, 30),
+                 "판관비 코드를 판매비에 붙임": (10, {"판관비 코드의 판매비": 12, "관리비": 18}, 30),
+                 "다른 이름과 대손": (12, {"판매일반관리비": 30, "대손상각비": -2}, 28),
+                 "두 줄과 개발비": (6, {"판매비": 12, "관리비": 18, "경상개발비, 판관비": 4}, 34),
+                 "경상연구비": (6, {"판관비": 30, "경상연구비": 4}, 34), "판관비 속 대손": (12, {"판관비": 30, "대손, 판관비": -2}, 28),
+                 "기타영업손익": (6, {"판관비": 30, "기타영업비용": 5, "기타영업수익": 1}, 34), "기타영업비용만": (5, {"판관비": 30, "기타영업비용": 5}, 35)}
+        for name, (op, rows, sga) in cases.items():
+            with self.subTest(name):
+                x = self.only(op, **rows)
+                self.assertTrue(x["ok"] and x["split"])
+                self.assertEqual(x["v"]["판관비"], sga * BN)
+
+    def test_other_ways_stay_blank_when_they_do_not_match(self):
+        for rows in ({"판매일반관리비": 29}, {"판매비": 12}, {"판매비": 12, "관리비": 17}, {"판관비": 30, "기타영업수익": 1}):
+            with self.subTest(rows):
+                x = self.only(10, **rows) if "판관비" not in rows else self.only(9, **rows)
+                self.assertFalse(x["ok"])
+                self.assertIsNone(x["v"]["판관비"])
+
+    def test_numbered_names(self):
+        self.store({(2026, 1): [row("번호 매출", thstrm_amount=100), row("번호 비용", thstrm_amount=130), row("번호 이익", thstrm_amount=-30)]})
+        x = self.quarter(2026, 1)
+        self.assertTrue(x["ok"])
+        self.assertEqual((x["v"]["매출"], x["v"]["영업비용"], x["v"]["판관비"]), (100 * BN, 130 * BN, None))
 
     def test_left_alone_when_already_included(self):
         x = self.quarter_with(20, 연구개발비=15)
@@ -121,12 +161,26 @@ class SeparateCosts(Base):
         self.assertTrue(x["ok"])
         self.assertEqual(x["v"]["판관비"], 35 * BN)
 
+    def test_fourth_quarter_when_annual_report_is_written_differently(self):
+        """분기보고서와 사업보고서가 판관비를 다르게 적는 회사: 1년치와 9개월치를 각각 맞춘 뒤 뺀다."""
+        base = {"매출": (300, 400), "매출원가": (180, 240)}
+        for name, nine, year, op in (("이름이 바뀜", {"판관비": 90}, {"판매일반관리비": 120}, (30, 40)),
+                                     ("분기에만 대손을 따로", {"판관비": 90, "대손상각비": 3}, {"판매일반관리비": 125}, (27, 35)),
+                                     ("연간에만 둘로 나눔", {"판관비": 90}, {"판매비": 50, "관리비": 70}, (30, 40))):
+            with self.subTest(name):
+                at = lambda i, more: [row(m, thstrm_amount=v[i], thstrm_add_amount=v[i]) for m, v in {**base, "영업이익": op}.items()] \
+                    + [row(m, thstrm_amount=v, thstrm_add_amount=v) for m, v in more.items()]
+                self.store({(2025, 3): at(0, nine), (2025, 4): at(1, year)})
+                x = self.quarter(2025, 4)
+                self.assertTrue(x["ok"] and x["split"])
+                self.assertEqual(x["v"]["판관비"], (100 - 60 - (op[1] - op[0])) * BN)
+
     def test_note_is_not_listed_as_blank(self):
         self.patch(DATA=self.raw)
         self.quarter_with(5, 연구개발비=15)
         core.save_companies([{"name": "시험", "code": CODE}])
         core.export_csv()
-        self.assertNotIn("판관비에 더했어요", (self.raw / "빈칸.csv").read_text("utf-8-sig"))
+        self.assertNotIn("더했어요", (self.raw / "빈칸.csv").read_text("utf-8-sig"))
 
 
 class Fetching(Base):
