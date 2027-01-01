@@ -218,7 +218,7 @@ tr.key td:first-child{box-shadow:inset 3px 0 #000}
   .top h1,.yr,#status+.yr,.qs{margin:0}
   #status{width:100%}
   .qs{width:100%}.qs button{flex:1;height:40px}
-  .quote{width:100%;margin:0}.quote .btn{margin-left:auto}
+  .quote{width:100%;margin:0;flex-wrap:wrap}.quote .btn{margin-left:auto}
   .grid{padding:12px;gap:10px}
   .kpis{grid-template-columns:minmax(0,1fr);gap:10px}
   .head{height:auto;min-height:46px;flex-wrap:wrap;padding:10px 0;gap:4px 10px;white-space:normal}
@@ -245,6 +245,6 @@ tr.key td:first-child{box-shadow:inset 3px 0 #000}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-@media (min-width:1241px){.main{height:max(100vh,1109px)}.grid{min-height:0}
+@media (min-width:1241px){.main{min-height:max(100vh,1109px)}.grid{min-height:0}
   #brief.tight .lead{font-size:15.6px;letter-spacing:-.35px}
   #brief.tight .brow{padding:9px 0;line-height:24px}#brief.tight .why{line-height:25px}#brief.tight .why::before{top:8px}}

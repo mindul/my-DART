@@ -28,6 +28,7 @@
 | [Claude Code](https://claude.com/claude-code) 로그인 | 실적 브리핑. 없어도 나머지 화면은 볼 수 있음 |
 
 개발과 시험은 macOS, Python 3.15에서 했습니다.
+macOS에서 python.org의 Python을 설치했는데 `인터넷 연결에 문제가 있어요 (URLError)`가 나오면, 응용 프로그램의 `Python 3.x` 폴더에 있는 `Install Certificates.command`를 한 번 실행하세요.
 
 ## 시작하기
 

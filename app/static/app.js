@@ -553,7 +553,9 @@ $("#table").addEventListener("pointermove", e => { const t = e.target.closest("[
 $("#table").addEventListener("pointerleave", hideTip);
 $("#table").addEventListener("focusin", e => { const t = e.target.closest("[data-tip]"); if (t) { const r = t.getBoundingClientRect(); tip(t.dataset.tip, r.left + 90, r.top); } });
 $("#table").addEventListener("focusout", hideTip);
-let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => cur() && (trend(), fall(cur(), old())), 80); });
+// 창 크기뿐 아니라 브리핑 길이에 따라서도 칸 높이가 달라지므로, 칸이 바뀔 때마다 그래프를 맞춰 그린다
+const resized = new ResizeObserver(() => { if (cur()) { trend(); fall(cur(), old()); } });
+document.querySelectorAll(".trend, .fall").forEach(e => resized.observe(e));
 
 // ---------- 앱과 연결: 이 연결이 끊기면 앱은 화면이 닫힌 줄 안다 ----------
 function connect() {

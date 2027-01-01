@@ -114,6 +114,24 @@ class Fetching(Base):
                 self.assertEqual([x["v"]["영업현금"] for x in core.build(CODE)["quarters"]], [BN] * 12)
 
 
+class AddCompany(Base):
+    def test_broken_side_data_does_not_stop_adding(self):
+        """실적은 받았는데 주가나 배당의 응답이 깨졌으면, 회사는 더하고 그 자료만 비워 둔다."""
+        def fetch(code):
+            self.store({(2026, 1): [row("매출", thstrm_amount=100), row("매출원가", thstrm_amount=70),
+                                    row("판관비", thstrm_amount=20), row("영업이익", thstrm_amount=10)]})
+        for error in (core.DartError("x"), ValueError("x"), KeyError("x"), OSError("x")):
+            with self.subTest(error=type(error).__name__):
+                for f in self.raw.iterdir():
+                    f.unlink()
+                broken = mock.Mock(side_effect=error)
+                self.patch(DATA=self.raw, fetch_company=fetch, fetch_prices=broken, fetch_dividends=broken,
+                           dart_json=lambda *a, **k: {"corp_cls": "Y", "acc_mt": "12"})
+                self.assertIsNone(core.add_company(CODE))
+                self.assertEqual(core.companies(), [{"name": "시험", "code": CODE}])
+                self.assertEqual(broken.call_count, 2)
+
+
 class BannedWords(unittest.TestCase):
     def test_business_words_pass(self):
         for s in ("비싼 제품을 더 많이 팔아 이익이 늘었어요", "TV를 많이 팔아서 이익이 커졌어요", "많이 팔아 두 배로 늘었어요",

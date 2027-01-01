@@ -199,7 +199,7 @@ def add_company(code: str, name="", index=None) -> str | None:
         for more in (fetch_prices, fetch_dividends):
             try:
                 more(code)
-            except DartError:
+            except (DartError, OSError, ValueError, KeyError):
                 pass        # 주가와 배당은 앱을 다시 켤 때 또 받는다
         d = build(code)
         if not d:
