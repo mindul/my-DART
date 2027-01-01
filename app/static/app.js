@@ -27,6 +27,7 @@ function change(cur, old) {
     return {dir: Math.sign(+p), r: r - 1, text: (p > 0 ? "+" : "") + p + "%"};
   }
   if (old > 0) return {dir: -1, text: "적자 전환", turn: "적자로 돌아섰"};
+  if (!old && !cur) return {dir: 0, r: 0, text: "변화 없음"};
   if (cur > 0) return {dir: 1, text: "흑자 전환", turn: "흑자로 돌아섰"};
   return cur > old ? {dir: 1, text: "적자 줄어듦", turn: "적자가 줄었"} : {dir: -1, text: "적자 늘어남", turn: "적자가 늘었"};
 }
@@ -437,9 +438,9 @@ function headline(c, p) {
     const ok = [["매출은", r], ["영업이익은", o], ["순이익은", n]].filter(x => x[1].text !== "비교 불가");
     return ok.length ? "작년 같은 분기보다 " + ok.map(([m, x]) => `${m} ${verb(x, "어요")}`).join(". ") + "." : "작년 같은 분기 숫자에 빈칸이 있어 비교하지 못했어요.";
   }
-  const same = r.dir === o.dir, big = same && o.r != null && Math.abs(o.r) > Math.abs(r.r) && !flat(o);
-  const s1 = `작년 같은 분기보다 매출은 ${verb(r, same || flat(r) ? "고" : "지만")}, 영업이익${big ? "은 그보다 더 크게 " : same && !flat(o) && !o.turn ? "도 " : "은 "}${verb(o, "어요")}.`;
-  const also = n.dir === o.dir && !flat(n) && !n.turn;
+  const same = r.dir === o.dir, both = same && !flat(r) && !flat(o), big = both && o.r != null && Math.abs(o.r) > Math.abs(r.r);
+  const s1 = `작년 같은 분기보다 매출은 ${verb(r, same || flat(r) ? "고" : "지만")}, 영업이익${big ? "은 그보다 더 크게 " : both && !o.turn ? "도 " : "은 "}${verb(o, "어요")}.`;
+  const also = n.dir === o.dir && !flat(o) && !flat(n) && !n.turn;
   return `${s1} ${also ? "순이익도 " : n.dir * o.dir < 0 && !flat(o) && !flat(n) ? "하지만 순이익은 " : "순이익은 "}${verb(n, "어요")}.`;
 }
 function qoq(c) {
