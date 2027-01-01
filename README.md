@@ -45,7 +45,7 @@
 
 3. 앱을 켭니다.
 
-   - **macOS**: `나만의 DART`를 더블클릭
+   - **macOS**: `나만의 DART` 또는 `launch.command`를 더블클릭 (`launch.command`는 터미널 창에 진행 상황과 오류를 보여줍니다)
    - **Windows**: `윈도우용/나만의 DART.vbs`를 더블클릭 (아직 실제 윈도우에서 시험하지 못했습니다)
    - **터미널**: `python3 app/server.py`
 
