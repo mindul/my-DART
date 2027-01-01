@@ -25,6 +25,9 @@ ACCOUNTS = {
              ("법인세비용차감전순이익", "법인세비용차감전순이익(손실)", "법인세차감전순이익")),
     "순이익": (("IS", "CIS"), ("ifrs-full_ProfitLoss",),
             ("당기순이익", "당기순이익(손실)", "분기순이익", "분기순이익(손실)", "반기순이익", "반기순이익(손실)")),
+    # 판관비 밖에 따로 적는 회사가 있는 비용
+    "연구개발비": (("IS", "CIS"), ("ifrs-full_ResearchAndDevelopmentExpense",), ("연구개발비", "경상연구개발비", "경상개발비")),
+    "대손상각비": (("IS", "CIS"), ("dart_BadDebtExpenses",), ("대손상각비", "대손충당금환입(대손상각비)")),
     "재고": (("BS",), ("ifrs-full_Inventories", "ifrs-full_InventoriesTotal"), ("재고자산", "유동재고자산")),
     "영업현금": (("CF",), ("ifrs-full_CashFlowsFromUsedInOperatingActivities",),
              ("영업활동현금흐름", "영업활동으로인한현금흐름", "영업활동으로인한순현금흐름",
@@ -216,7 +219,7 @@ def add_company(code: str, name="", index=None) -> str | None:
         save_companies(rows)
     last = d["quarters"][-1]
     if last["v"]["매출"] is None or not last["ok"]:
-        return "은행·보험·증권사처럼 손익계산서 모양이 달라 일부 칸이 비어 있어요."
+        return "이 회사는 손익계산서 모양이 달라 일부 칸이 비어 있어요."
     return None
 
 
@@ -534,6 +537,15 @@ def build(code: str) -> dict | None:
             parts = [v[m] for m in ms]
             if rev and op is not None and None not in parts and min(parts) < 0 and abs(rev + sum(parts) - op) <= tol(rev):
                 v.update({m: -v[m] for m in ms})
+        if None not in (rev, op, v["매출원가"], v["판관비"]):       # 어긋난 금액이 따로 적은 비용과 꼭 맞을 때만 판관비에 더한다
+            gap = rev - v["매출원가"] - v["판관비"] - op
+            if abs(gap) > tol(rev):
+                apart = {m: flow(y, q, m) for m in ("연구개발비", "대손상각비")}
+                for ms in (("연구개발비",), ("대손상각비",), ("연구개발비", "대손상각비")):
+                    if None not in (won := [apart[m] for m in ms]) and abs(gap - sum(won)) <= tol(rev):
+                        v["판관비"] += sum(won)
+                        notes["판관비"] = f"이 회사가 따로 공시한 {', '.join(ms)}를 판관비에 더했어요."
+                        break
         v["매출총이익"] = rev - v["매출원가"] if rev is not None and v["매출원가"] is not None else None
         split = v["매출원가"] is not None and v["판관비"] is not None
         if split:
@@ -592,7 +604,7 @@ def export_csv():
                 label = f"{x['y']}Q{x['q']}"
                 perf.append([c["name"], c["code"], label] + ["" if x["v"][m] is None else x["v"][m] for m in COLUMNS]
                             + [x["announce"] or "", x["rcept"] or ""])
-                gaps += [[c["name"], label, m, why] for m, why in x["notes"].items()]
+                gaps += [[c["name"], label, m, why] for m, why in x["notes"].items() if x["v"].get(m) is None]
                 if not x["announce"]:
                     gaps.append([c["name"], label, "실적발표일", "연결 기준 잠정실적 공시를 찾지 못했어요."])
             prices += [[c["name"], c["code"], day, p] for day, p in d["prices"]]

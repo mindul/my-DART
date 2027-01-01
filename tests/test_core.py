@@ -16,6 +16,10 @@ FIELDS = ("thstrm_amount", "thstrm_add_amount", "frmtrm_amount", "frmtrm_q_amoun
 NAMES = {"매출": ("IS", "ifrs-full_Revenue", "매출액"), "매출원가": ("IS", "ifrs-full_CostOfSales", "매출원가"),
          "판관비": ("IS", "dart_TotalSellingGeneralAdministrativeExpenses", "판매비와관리비"),
          "영업이익": ("IS", "dart_OperatingIncomeLoss", "영업이익"),
+         "연구개발비": ("CIS", "ifrs-full_ResearchAndDevelopmentExpense", "연구개발비"),
+         "경상개발비": ("IS", "-표준계정코드 미사용-", "경상개발비"),
+         "대손상각비": ("IS", "dart_BadDebtExpenses", "대손충당금환입(대손상각비)"),
+         "기타대손": ("IS", "dart_AllowanceForOtherDoubtfulAccounts", "기타의대손상각비"),
          "영업현금": ("CF", "ifrs-full_CashFlowsFromUsedInOperatingActivities", "영업활동현금흐름")}
 BN = 10 ** 9
 
@@ -76,6 +80,53 @@ class NegativeCosts(Base):
 
     def test_positive_costs_stay(self):
         self.check(70, 20)
+
+
+class SeparateCosts(Base):
+    """연구개발비나 대손상각비를 판관비 밖에 따로 적는 회사 (제약회사에 많다)."""
+    def quarter_with(self, op, **extra):
+        self.store({(2026, 1): [row("매출", thstrm_amount=100), row("매출원가", thstrm_amount=60), row("판관비", thstrm_amount=20),
+                                row("영업이익", thstrm_amount=op), *(row(m, thstrm_amount=v) for m, v in extra.items())]})
+        return self.quarter(2026, 1)
+
+    def test_added_when_it_explains_the_gap(self):
+        for op, extra, sga, word in ((5, {"연구개발비": 15}, 35, "연구개발비"), (5, {"경상개발비": 15}, 35, "연구개발비"),
+                                     (22, {"대손상각비": -2}, 18, "대손상각비"), (2, {"연구개발비": 15, "대손상각비": 3}, 38, "연구개발비, 대손상각비"),
+                                     (5, {"연구개발비": 15, "대손상각비": 3}, 35, "연구개발비")):
+            with self.subTest(extra=extra, op=op):
+                x = self.quarter_with(op, **extra)
+                self.assertTrue(x["ok"] and x["split"])
+                self.assertEqual((x["v"]["판관비"], x["v"]["영업비용"], x["v"]["매출총이익"]), (sga * BN, (60 + sga) * BN, 40 * BN))
+                self.assertIn(f"따로 공시한 {word}를 판관비에 더했어요", x["notes"]["판관비"])
+
+    def test_left_alone_when_already_included(self):
+        x = self.quarter_with(20, 연구개발비=15)
+        self.assertEqual(x["v"]["판관비"], 20 * BN)
+        self.assertNotIn("판관비", x["notes"])
+
+    def test_blank_when_it_does_not_match(self):
+        for extra in ({"연구개발비": 14}, {"기타대손": 15}):
+            with self.subTest(extra=extra):
+                x = self.quarter_with(5, **extra)
+                self.assertFalse(x["ok"])
+                self.assertIsNone(x["v"]["판관비"])
+                self.assertIn("검산", x["notes"])
+
+    def test_fourth_quarter(self):
+        year = {"매출": 400, "매출원가": 240, "판관비": 80, "연구개발비": 60, "영업이익": 20}
+        nine = {"매출": 300, "매출원가": 180, "판관비": 60, "연구개발비": 45, "영업이익": 15}
+        self.store({(2025, 3): [row(m, thstrm_amount=v // 3, thstrm_add_amount=v) for m, v in nine.items()],
+                    (2025, 4): [row(m, thstrm_amount=v) for m, v in year.items()]})
+        x = self.quarter(2025, 4)
+        self.assertTrue(x["ok"])
+        self.assertEqual(x["v"]["판관비"], 35 * BN)
+
+    def test_note_is_not_listed_as_blank(self):
+        self.patch(DATA=self.raw)
+        self.quarter_with(5, 연구개발비=15)
+        core.save_companies([{"name": "시험", "code": CODE}])
+        core.export_csv()
+        self.assertNotIn("판관비에 더했어요", (self.raw / "빈칸.csv").read_text("utf-8-sig"))
 
 
 class Fetching(Base):
